@@ -34,10 +34,10 @@ windows)
 		-libpath:"$XWIN/crt/lib/x86_64" \
 		-libpath:"$XWIN/sdk/lib/um/x86_64" \
 		-libpath:"$XWIN/sdk/lib/ucrt/x86_64" \
-		-nodefaultlib:libcmt \
-		msvcrt.lib vcruntime.lib ucrt.lib \
+		-nodefaultlib:libucrt -nodefaultlib:msvcrt \
+		libcmt.lib libvcruntime.lib ucrt.lib \
 		kernel32.lib user32.lib gdi32.lib winmm.lib shell32.lib ole32.lib \
-		advapi32.lib ntdll.lib synchronization.lib bcrypt.lib opengl32.lib
+		advapi32.lib ntdll.lib synchronization.lib bcrypt.lib opengl32.lib icu.lib
 	echo "built build/noita-multiverse.exe"
 	;;
 *)

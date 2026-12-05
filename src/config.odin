@@ -14,6 +14,7 @@ Settings :: struct {
 	autosave_secs:   int,
 	recent_limit:    int,
 	cloud_warned:    bool,
+	ui_scale:        f32, // 0 = OS scale
 }
 
 DEFAULT_SETTINGS :: Settings {

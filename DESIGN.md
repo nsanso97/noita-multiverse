@@ -1,7 +1,5 @@
 # Noita Save Manager: Design
 
-Exported from the design doc (https://claude.ai/artifact/27WqEf2RP8QxcS8jdMcr4A), 2026-12-05.
-
 ## Goal
 
 A small desktop GUI app, for Windows and Linux, that keeps multiple named Noita runs, unlock sets and Entangled Worlds saves, and launches the game.
@@ -144,6 +142,8 @@ The app never loses data without a warning. Every write to the live save happens
 ## Language and GUI library
 
 **Odin with raylib and microui**, both from Odin's vendor collection. A debug build takes about 0.5 s and a release build about 5 s; build time decided the choice. microui handles layout and widgets, raylib draws them and handles input.
+
+The UI follows the OS display scale (per-monitor DPI on Windows, `Xft.dpi` under X11/XWayland). Text uses an embedded Open Sans (Apache-2.0), rasterized at the physical size so it stays sharp at fractional scales. A UI scale setting (0 = auto) overrides the detected value.
 
 The Windows exe is cross-compiled from Fedora. Odin compiles to a Windows object file, and `lld-link` links it against the MSVC CRT and Windows SDK libraries downloaded with `xwin`. `build.sh windows` runs both steps.
 

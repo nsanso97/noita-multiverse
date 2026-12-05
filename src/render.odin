@@ -1,16 +1,26 @@
 package main
 
+import "core:math"
 import "core:strings"
 import "core:unicode/utf8"
 import mu "vendor:microui"
 import rl "vendor:raylib"
 
-atlas: rl.Texture2D
+// raylib (WINDOW_HIGHDPI) maps its units to physical px by os_scale; microui units map to raylib units by
+// k = ui_scale / os_scale, which is 1 unless the user overrides the scale.
+FONT_TTF :: #load("../assets/OpenSans-Regular.ttf")
+FONT_SIZE :: 16
+
+atlas: rl.Texture2D // icons only
+font: rl.Font
+os_scale: f32 = 1
+ui_scale: f32 = 1
+k: f32 = 1
 
 ui_init :: proc(ctx: ^mu.Context) {
 	mu.init(ctx, set_clipboard, get_clipboard)
-	ctx.text_width = mu.default_atlas_text_width
-	ctx.text_height = mu.default_atlas_text_height
+	ctx.text_width = text_width
+	ctx.text_height = proc(_: mu.Font) -> i32 {return FONT_SIZE}
 
 	pixels := make([][4]u8, mu.DEFAULT_ATLAS_WIDTH * mu.DEFAULT_ATLAS_HEIGHT)
 	defer delete(pixels)
@@ -23,7 +33,62 @@ ui_init :: proc(ctx: ^mu.Context) {
 		format  = .UNCOMPRESSED_R8G8B8A8,
 	}
 	atlas = rl.LoadTextureFromImage(img)
+	rl.SetTextureFilter(atlas, .BILINEAR)
 }
+
+update_scale :: proc(override: f32) {
+	o := rl.GetWindowScaleDPI().x
+	s := clamp(override > 0 ? override : o, 0.5, 4)
+	if font.texture.id != 0 && o == os_scale && abs(s - ui_scale) < 0.01 {return}
+	old_k := k
+	os_scale, ui_scale, k = o, s, s / o
+	load_font()
+	if r := k / old_k; abs(r - 1) > 0.01 && !rl.IsWindowMaximized() && !rl.IsWindowFullscreen() {
+		rl.SetWindowSize(i32(f32(rl.GetScreenWidth()) * r), i32(f32(rl.GetScreenHeight()) * r))
+	}
+}
+
+// Rasterized at physical size, drawn 1 texel per pixel.
+load_font :: proc() {
+	if font.texture.id != 0 {rl.UnloadFont(font)}
+	cps: [95 + 96]rune
+	n := 0
+	for r in rune(32) ..= 126 {cps[n] = r; n += 1}
+	for r in rune(160) ..= 255 {cps[n] = r; n += 1}
+	data := FONT_TTF
+	size := i32(math.round(FONT_SIZE * ui_scale))
+	font = rl.LoadFontFromMemory(".ttf", raw_data(data), i32(len(data)), size, raw_data(cps[:]), i32(n))
+	rl.SetTextureFilter(font.texture, .BILINEAR)
+}
+
+// Physical px.
+glyph_advance :: proc(r: rune) -> f32 {
+	i := rl.GetGlyphIndex(font, r)
+	if a := font.glyphs[i].advanceX; a != 0 {return f32(a)}
+	return font.recs[i].width
+}
+
+text_width :: proc(_: mu.Font, s: string) -> i32 {
+	w: f32
+	for r in s {w += glyph_advance(r)}
+	return i32(math.ceil(w / ui_scale))
+}
+
+// Window size in microui units.
+ui_size :: proc() -> (w, h: i32) {
+	return i32(f32(rl.GetScreenWidth()) / k), i32(f32(rl.GetScreenHeight()) / k)
+}
+
+px :: proc(v: i32) -> i32 {return i32(math.round(f32(v) * k))}
+
+// Edges rounded separately so adjacent rects don't gap.
+px_rect :: proc(r: mu.Rect) -> (x, y, w, h: i32) {
+	x, y = px(r.x), px(r.y)
+	return x, y, px(r.x + r.w) - x, px(r.y + r.h) - y
+}
+
+// Snap to a physical pixel.
+snap :: proc(v: f32) -> f32 {return math.round(v * os_scale) / os_scale}
 
 set_clipboard :: proc(_: rawptr, text: string) -> bool {
 	rl.SetClipboardText(strings.clone_to_cstring(text, context.temp_allocator))
@@ -61,7 +126,7 @@ KEYS := [?]struct {
 
 ui_input :: proc(ctx: ^mu.Context) {
 	mp := rl.GetMousePosition()
-	mx, my := i32(mp.x), i32(mp.y)
+	mx, my := i32(mp.x / k), i32(mp.y / k)
 	mu.input_mouse_move(ctx, mx, my)
 	if w := rl.GetMouseWheelMove(); w != 0 {mu.input_scroll(ctx, 0, i32(w * -30))}
 	buttons := [?]struct {
@@ -99,23 +164,24 @@ ui_render :: proc(ctx: ^mu.Context) {
 	for variant in mu.next_command_iterator(ctx, &cmd) {
 		switch c in variant {
 		case ^mu.Command_Text:
-			x := f32(c.pos.x)
-			for ch in c.str {
-				if ch & 0xc0 == 0x80 {continue}
-				src := mu.default_atlas[mu.DEFAULT_ATLAS_FONT + min(int(ch), 127)]
-				rl.DrawTextureRec(atlas, rect_f(src), {x, f32(c.pos.y)}, to_rl_color(c.color))
-				x += f32(src.w)
+			x, y := snap(f32(px(c.pos.x))), snap(f32(px(c.pos.y)))
+			for r in c.str {
+				rl.DrawTextCodepoint(font, r, {x, y}, f32(font.baseSize) / os_scale, to_rl_color(c.color))
+				x += glyph_advance(r) / os_scale
 			}
 		case ^mu.Command_Rect:
-			rl.DrawRectangle(c.rect.x, c.rect.y, c.rect.w, c.rect.h, to_rl_color(c.color))
+			x, y, w, h := px_rect(c.rect)
+			rl.DrawRectangle(x, y, w, h, to_rl_color(c.color))
 		case ^mu.Command_Icon:
 			src := mu.default_atlas[int(c.id)]
-			x := c.rect.x + (c.rect.w - src.w) / 2
-			y := c.rect.y + (c.rect.h - src.h) / 2
-			rl.DrawTextureRec(atlas, rect_f(src), {f32(x), f32(y)}, to_rl_color(c.color))
+			x, y, w, h := px_rect(c.rect)
+			sw, sh := f32(src.w) * k, f32(src.h) * k
+			dst := rl.Rectangle{snap(f32(x) + (f32(w) - sw) / 2), snap(f32(y) + (f32(h) - sh) / 2), sw, sh}
+			rl.DrawTexturePro(atlas, rect_f(src), dst, {}, 0, to_rl_color(c.color))
 		case ^mu.Command_Clip:
 			rl.EndScissorMode()
-			rl.BeginScissorMode(c.rect.x, c.rect.y, c.rect.w, c.rect.h)
+			x, y, w, h := px_rect(c.rect)
+			rl.BeginScissorMode(x, y, w, h)
 		case ^mu.Command_Jump:
 			unreachable()
 		}

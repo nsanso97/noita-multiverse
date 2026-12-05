@@ -11,6 +11,7 @@ import "core:time"
 import "core:time/timezone"
 import mu "vendor:microui"
 import rl "vendor:raylib"
+import "vendor:raylib/rlgl"
 
 POLL_SECS :: 2.0
 CLOSE_GRACE :: 10 * time.Second
@@ -120,7 +121,7 @@ App :: struct {
 	lists_arena:           virtual.Arena,
 	lists:                 Lists,
 	f_data, f_root, f_ew, f_proxy: Field,
-	f_autosave, f_limit:   mu.Real,
+	f_autosave, f_limit, f_scale: mu.Real,
 }
 
 heap: runtime.Allocator
@@ -172,6 +173,7 @@ form_load :: proc(app: ^App) {
 	field_set(&app.f_proxy, s.proxy_exe)
 	app.f_autosave = mu.Real(s.autosave_secs)
 	app.f_limit = mu.Real(s.recent_limit)
+	app.f_scale = mu.Real(s.ui_scale)
 }
 
 form_apply :: proc(app: ^App) {
@@ -183,6 +185,7 @@ form_apply :: proc(app: ^App) {
 	s.proxy_exe = strings.clone(field_str(&app.f_proxy), heap)
 	s.autosave_secs = max(int(app.f_autosave), 0)
 	s.recent_limit = max(int(app.f_limit), 1)
+	s.ui_scale = f32(app.f_scale)
 	persist_settings(app)
 	app.state = load_state(data_dir(s^), heap)
 	resolve_paths(app)
@@ -445,7 +448,7 @@ dim_label :: proc(ctx: ^mu.Context, s: string) {
 // ---- UI ----
 
 ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
-	w, h := rl.GetScreenWidth(), rl.GetScreenHeight()
+	w, h := ui_size()
 	if cnt := mu.get_container(ctx, "main"); cnt != nil {cnt.rect = {0, 0, w, h}}
 	if !mu.begin_window(ctx, "main", {0, 0, w, h}, {.NO_TITLE, .NO_RESIZE, .NO_CLOSE, .NO_SCROLL}) {return}
 	defer mu.end_window(ctx)
@@ -607,8 +610,14 @@ settings_tab :: proc(ctx: ^mu.Context, app: ^App) {
 	mu.number(ctx, &app.f_autosave, 10, "%.0f")
 	mu.label(ctx, "Recent entries per kind")
 	mu.number(ctx, &app.f_limit, 1, "%.0f")
+	mu.label(ctx, "UI scale (0 = auto)")
+	mu.number(ctx, &app.f_scale, 0.05, "%.2f")
 	app.f_autosave = clamp(app.f_autosave, 0, 86400)
 	app.f_limit = clamp(app.f_limit, 1, 1000)
+	app.f_scale = clamp(app.f_scale, 0, 4)
+	mu.layout_row(ctx, {230, -1})
+	mu.label(ctx, "")
+	dim_label(ctx, fmt.tprintf("auto: %.2f", os_scale))
 	mu.layout_row(ctx, {-1})
 	dim_label(ctx, "Empty path fields use the auto-detected value.")
 	mu.layout_row(ctx, {100})
@@ -634,7 +643,7 @@ detect_save_root_cached :: proc() -> string {
 confirm_window :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 	c, ok := app.confirm.?
 	if !ok {return}
-	w, h := rl.GetScreenWidth(), rl.GetScreenHeight()
+	w, h := ui_size()
 	cw, ch := min(w - 40, i32(520)), min(h - 40, i32(260))
 	rect := mu.Rect{(w - cw) / 2, (h - ch) / 2, cw, ch}
 	if cnt := mu.get_container(ctx, "confirm"); cnt != nil {
@@ -696,9 +705,11 @@ main :: proc() {
 	}
 
 	rl.SetTraceLogLevel(.WARNING)
-	rl.SetConfigFlags({.WINDOW_RESIZABLE})
+	rl.SetConfigFlags({.WINDOW_RESIZABLE, .WINDOW_HIDDEN, .WINDOW_HIGHDPI})
 	rl.InitWindow(900, 600, "Noita Multiverse")
 	defer rl.CloseWindow()
+	update_scale(app.settings.ui_scale)
+	rl.ClearWindowState({.WINDOW_HIDDEN})
 	rl.SetExitKey(.KEY_NULL)
 	rl.SetTargetFPS(30)
 
@@ -714,6 +725,7 @@ main :: proc() {
 		context.allocator = context.temp_allocator
 		poll_job(app)
 		poll_game(app)
+		update_scale(app.settings.ui_scale)
 
 		ui_input(ctx)
 		mu.begin(ctx)
@@ -727,8 +739,16 @@ main :: proc() {
 		free_all(context.temp_allocator)
 		frames += 1
 		if want_shot && frames == 5 {
-			rl.TakeScreenshot(strings.clone_to_cstring(shot, heap))
+			screenshot(shot)
 			break
 		}
 	}
+}
+
+// rl.TakeScreenshot double-applies the HiDPI scale in raylib 6.
+screenshot :: proc(path: string) {
+	w, h := rl.GetRenderWidth(), rl.GetRenderHeight()
+	img := rl.Image{data = rlgl.ReadScreenPixels(w, h), width = w, height = h, mipmaps = 1, format = .UNCOMPRESSED_R8G8B8A8}
+	rl.ExportImage(img, strings.clone_to_cstring(path, context.temp_allocator))
+	rl.UnloadImage(img)
 }
