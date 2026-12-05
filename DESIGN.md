@@ -143,7 +143,11 @@ The app never loses data without a warning. Every write to the live save happens
 
 ## Language and GUI library
 
-**Rust with egui (eframe).** It builds one self-contained executable per OS, cross-compiles to Windows from Fedora, and a list-plus-buttons UI takes little code. Also considered: Rust with Slint, Python with Tkinter or PySide6, Go with Fyne, C# with Avalonia, and Free Pascal with Lazarus.
+**Odin with raylib and microui**, both from Odin's vendor collection. A debug build takes about 0.5 s and a release build about 5 s; build time decided the choice. microui handles layout and widgets, raylib draws them and handles input.
+
+The Windows exe is cross-compiled from Fedora. Odin compiles to a Windows object file, and `lld-link` links it against the MSVC CRT and Windows SDK libraries downloaded with `xwin`. `build.sh windows` runs both steps.
+
+Rust with egui was tried first and dropped because builds took minutes. Also considered: Rust with Slint, Python with Tkinter or PySide6, Go with Fyne, C# with Avalonia, and Free Pascal with Lazarus.
 
 ## Open questions and next steps
 
