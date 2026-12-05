@@ -63,6 +63,7 @@ load_font :: proc() {
 
 // Physical px.
 glyph_advance :: proc(r: rune) -> f32 {
+	if r < ' ' {return 0}
 	i := rl.GetGlyphIndex(font, r)
 	if a := font.glyphs[i].advanceX; a != 0 {return f32(a)}
 	return font.recs[i].width
@@ -125,6 +126,7 @@ KEYS := [?]struct {
 }
 
 ui_input :: proc(ctx: ^mu.Context) {
+	when HARNESS {harness_input(ctx); return}
 	mp := rl.GetMousePosition()
 	mx, my := i32(mp.x / k), i32(mp.y / k)
 	mu.input_mouse_move(ctx, mx, my)
@@ -154,6 +156,7 @@ ui_input :: proc(ctx: ^mu.Context) {
 to_rl_color :: proc(c: mu.Color) -> rl.Color {return {c.r, c.g, c.b, c.a}}
 
 ui_render :: proc(ctx: ^mu.Context) {
+	when HARNESS {harness_begin_render()}
 	rl.BeginDrawing()
 	defer rl.EndDrawing()
 	rl.ClearBackground(to_rl_color(ctx.style.colors[.WINDOW_BG]))
@@ -164,8 +167,10 @@ ui_render :: proc(ctx: ^mu.Context) {
 	for variant in mu.next_command_iterator(ctx, &cmd) {
 		switch c in variant {
 		case ^mu.Command_Text:
+			when HARNESS {harness_text(c)}
 			x, y := snap(f32(px(c.pos.x))), snap(f32(px(c.pos.y)))
 			for r in c.str {
+				if r < ' ' {continue} // mu.text leaves the '\n' on each line
 				rl.DrawTextCodepoint(font, r, {x, y}, f32(font.baseSize) / os_scale, to_rl_color(c.color))
 				x += glyph_advance(r) / os_scale
 			}

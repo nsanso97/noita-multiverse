@@ -158,27 +158,116 @@ recent_skips_known_and_trims :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(msg, "empty"), "msg: %s", msg)
 }
 
+set_session :: proc(f: Fx, id: string) {
+	put(join(f.live.save00, "world_state.xml"), fmt.aprintf(`<Entity session_stat_file="??STA/sessions/%s" />`, id))
+}
+
 @(test)
-autosave_single_slot_and_names :: proc(t: ^testing.T) {
+autosaves_grouped_by_run_and_pruned :: proc(t: ^testing.T) {
 	arena := new_arena()
 	defer drop_arena(arena)
 	context.allocator = virtual.arena_allocator(arena)
 	f := fx("auto")
 	defer os.remove_all(f.root)
-	write_autosave(f.store, f.live, .Run, true)
-	set_run(f, "B")
-	_, err := write_autosave(f.store, f.live, .Run, true)
-	testing.expect_value(t, err, nil)
-	a, ok := read_entry(autosave_dir(f.store))
-	testing.expect(t, ok)
-	testing.expect_value(t, read(join(entry_data(a), "player.xml")), "player B")
-	entries, _ := os.read_all_directory_by_path(f.store, context.allocator)
-	testing.expect_value(t, len(entries), 1)
+	set_session(f, "20260101-000000")
+	for i in 0 ..< AUTOSAVES_PER_RUN + 2 {
+		set_run(f, fmt.aprintf("%d", i))
+		_, err := write_autosave(f.store, f.live, .Run, true, "")
+		testing.expect_value(t, err, nil)
+	}
+	msg, _ := write_autosave(f.store, f.live, .Run, true, "")
+	testing.expectf(t, strings.contains(msg, "unchanged"), "msg: %s", msg)
+	groups := list_autosaves(f.store)
+	testing.expect_value(t, len(groups), 1)
+	testing.expect_value(t, groups[0].run, "20260101-000000")
+	testing.expect_value(t, len(groups[0].entries), AUTOSAVES_PER_RUN)
+	testing.expect_value(t, groups[0].entries[0].meta.run, "20260101-000000")
 
-	_, err = save_named(f.store, f.live, .Run, "../x", false)
+	for i in 1 ..= AUTOSAVE_RUNS {
+		set_session(f, fmt.aprintf("20260102-0000%02d", i))
+		write_autosave(f.store, f.live, .Run, true, "")
+	}
+	testing.expect_value(t, len(list_autosaves(f.store)), AUTOSAVE_RUNS)
+
+	os.remove(join(f.live.save00, "player.xml"))
+	msg, _ = write_autosave(f.store, f.live, .Run, true, "")
+	testing.expectf(t, strings.contains(msg, "no run"), "msg: %s", msg)
+}
+
+@(test)
+mid_run_save_reuses_matching_autosave :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("midrun")
+	defer os.remove_all(f.root)
+	set_session(f, "20260101-000000")
+	w := join(f.live.save00, "world")
+	put(join(w, AUTOSAVE_MARKER), "marker")
+	put(join(w, AUTOSAVE_PLAYER), "P1")
+	write_autosave(f.store, f.live, .Run, true, "")
+
+	put(join(w, "chunk_0"), "world newer") // chunks stream on after Noita's autosave
+	meta, err := save_named(f.store, f.live, .Run, "m1", true)
+	testing.expect_value(t, err, nil)
+	testing.expect(t, strings.has_prefix(meta.note, "from autosave"))
+	testing.expect(t, meta.mid_run)
+	testing.expect_value(t, read(join(named_dir(f.store, .Run), "m1", DATA, "world", "chunk_0")), "world A")
+
+	put(join(w, AUTOSAVE_PLAYER), "P2") // Noita autosaved again; no copy of it yet
+	meta, err = save_named(f.store, f.live, .Run, "m2", true)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, meta.note, "")
+	testing.expect_value(t, read(join(named_dir(f.store, .Run), "m2", DATA, "world", "chunk_0")), "world newer")
+
+	os.remove(join(w, AUTOSAVE_MARKER)) // clean Save & Quit: live save is current
+	meta, _ = save_named(f.store, f.live, .Run, "q", true)
+	testing.expect(t, !meta.mid_run)
+}
+
+@(test)
+names_are_validated :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("names")
+	defer os.remove_all(f.root)
+	_, err := save_named(f.store, f.live, .Run, "../x", false)
 	testing.expect(t, err != nil)
 	_, err = save_named(f.store, f.live, .Run, "dup", false)
 	testing.expect_value(t, err, nil)
 	_, err = save_named(f.store, f.live, .Run, "dup", false)
 	testing.expect(t, err != nil)
+}
+
+@(test)
+unflz_and_session_id :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	// header (packed 6, raw 6), literal run "abc", match of 3 at distance 3
+	data := []u8{6, 0, 0, 0, 6, 0, 0, 0, 0x02, 'a', 'b', 'c', 0x20, 0x02}
+	out, ok := unflz(data)
+	testing.expect(t, ok)
+	testing.expect_value(t, string(out), "abcabc")
+	_, ok = unflz(data[:10])
+	testing.expect(t, !ok)
+	testing.expect_value(t, session_id(`x="??STA/sessions/20261205-214455"`), "20261205-214455")
+	testing.expect_value(t, session_id("sessions/123"), "")
+	testing.expect_value(t, pretty_run_id("20261205-214455"), "2026-12-05 21:44:55")
+}
+
+@(test)
+reset_set_pieces_deletes_scene_files :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("reset")
+	defer os.remove_all(f.root)
+	w := join(f.live.save00, "world")
+	for n in PIXEL_SCENES {put(join(w, n), "x")}
+	testing.expect_value(t, reset_set_pieces(f.live.save00), nil)
+	for n in PIXEL_SCENES {testing.expect(t, !os.exists(join(w, n)))}
+	testing.expect(t, os.exists(join(w, "chunk_0")))
+	testing.expect_value(t, reset_set_pieces(f.live.save00), nil) // already gone
 }

@@ -89,6 +89,7 @@ launch_proxy :: proc(exe: string) -> Err {
 
 // Start and reap in the background so no zombie is left.
 spawn_detached :: proc(cmd: []string, dir: string) -> Err {
+	context.allocator = heap // callers' temp/job arenas die before the reaper does
 	p, e := os.process_start({command = cmd, working_dir = dir})
 	if e != nil {return os_err("start", cmd[0], e)}
 	thread.create_and_start_with_poly_data(p, proc(p: os.Process) {

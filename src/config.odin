@@ -11,15 +11,15 @@ Settings :: struct {
 	noita_save_root: string,
 	ew_save_state:   string,
 	proxy_exe:       string,
-	autosave_secs:   int,
+	autosave:        bool, // copy after each of Noita's autosaves and on exit
 	recent_limit:    int,
 	cloud_warned:    bool,
 	ui_scale:        f32, // 0 = OS scale
 }
 
 DEFAULT_SETTINGS :: Settings {
-	autosave_secs = 300,
-	recent_limit  = 32,
+	autosave     = true,
+	recent_limit = 32,
 }
 
 Loaded :: struct {
@@ -29,8 +29,7 @@ Loaded :: struct {
 
 // Last loaded save per kind, to label Recent entries.
 State :: struct {
-	loaded:        map[string]Loaded,
-	autosave_hash: string,
+	loaded: map[string]Loaded,
 }
 
 home_dir :: proc() -> string {
@@ -70,7 +69,6 @@ load_settings :: proc() -> Settings {
 	s := DEFAULT_SETTINGS
 	load_json(settings_path(), &s)
 	if s.recent_limit < 1 {s.recent_limit = 32}
-	if s.autosave_secs < 0 {s.autosave_secs = 0}
 	return s
 }
 

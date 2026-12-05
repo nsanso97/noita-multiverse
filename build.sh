@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ./build.sh [linux|release|windows|test|run]
+# ./build.sh [linux|release|windows|test|run|harness]
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build
@@ -13,6 +13,9 @@ linux)
 	;;
 release)
 	odin build src -out:build/noita-multiverse -o:speed
+	;;
+harness)
+	odin build src -out:build/noita-multiverse-harness -debug -define:HARNESS=true
 	;;
 test)
 	odin test src -out:build/tests
@@ -41,7 +44,7 @@ windows)
 	echo "built build/noita-multiverse.exe"
 	;;
 *)
-	echo "usage: $0 [linux|release|windows|test|run]"
+	echo "usage: $0 [linux|release|windows|test|run|harness]"
 	exit 1
 	;;
 esac

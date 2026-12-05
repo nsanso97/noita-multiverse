@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -69,8 +70,9 @@ live_items :: proc(live: Live, kind: Kind) -> (items: [dynamic]Item, err: Err) {
 	return
 }
 
-// Guess, unverified: a dead or fresh save00 has no player.xml.
-has_run :: proc(live: Live) -> bool {return os.exists(join(live.save00, "player.xml"))}
+// A deleted run (death, "Nah. Destroy it") leaves no player.xml; a new run has none
+// until its first Save & Quit, but gets the autosave marker within 3 min.
+has_run :: proc(live: Live) -> bool {return os.exists(join(live.save00, "player.xml")) || mid_run(live.save00)}
 
 live_is_empty :: proc(live: Live, kind: Kind) -> bool {
 	if kind == .Unlocks {
@@ -122,6 +124,8 @@ Meta :: struct {
 	created: string,
 	hash:    string,
 	note:    string,
+	run:     string, // run start stamp, "" for unlocks
+	mid_run: bool, // resumes via Noita's "autosave found" Restore
 }
 
 Entry :: struct {
@@ -135,6 +139,14 @@ entry_data :: proc(e: Entry) -> string {return join(e.path, DATA)}
 named_dir :: proc(root: string, k: Kind) -> string {return join(root, kind_dir(k))}
 recent_dir :: proc(root: string, k: Kind) -> string {return join(root, "recent", kind_dir(k))}
 autosave_dir :: proc(root: string) -> string {return join(root, "autosave")}
+
+AUTOSAVES_PER_RUN :: 8
+AUTOSAVE_RUNS :: 8
+
+Run_Group :: struct {
+	run:     string,
+	entries: [dynamic]Entry,
+}
 
 // Set once at startup; stays UTC when the zone can't be read.
 local_offset: time.Duration
@@ -179,7 +191,7 @@ list_entries :: proc(dir: string) -> [dynamic]Entry {
 }
 
 // Copy the live state into `dest`, replacing it only once the copy is complete.
-// `check`: the game may be writing; retry until sizes and mtimes hold still.
+// `check`: the game may be writing; retry until the resume files hold still.
 capture :: proc(live: Live, kind: Kind, dest: string, check: bool, note: string) -> (meta: Meta, err: Err) {
 	RETRIES :: 3
 	tmp := sibling(dest, "mv-new")
@@ -190,17 +202,51 @@ capture :: proc(live: Live, kind: Kind, dest: string, check: bool, note: string)
 		before := files_of(items[:]) or_return
 		cerr := copy_items(items[:], data)
 		after, aerr := files_of(items[:])
-		if cerr == nil && aerr == nil && (!check || fingerprints_equal(before[:], after[:])) {break}
+		if cerr == nil && aerr == nil && (!check || fingerprints_equal(resume_refs(kind, before[:])[:], resume_refs(kind, after[:])[:])) {break}
 		if attempt == RETRIES {
 			os.remove_all(tmp)
 			return {}, cerr != nil ? cerr : "save kept changing during copy"
 		}
 		time.sleep(3 * time.Second)
 	}
-	meta = Meta{kind, now_str(), "", note}
+	meta = Meta{kind = kind, created = now_str(), note = note}
 	meta.hash = hash_items(children(data, "")[:]) or_return
+	if kind != .Unlocks {
+		meta.run = run_id(run_root(data, kind))
+		meta.mid_run = mid_run(run_root(data, kind))
+	}
 	save_json(join(tmp, META), meta) or_return
 	return meta, swap_in(dest, tmp)
+}
+
+resume_refs :: proc(kind: Kind, refs: []File_Ref) -> [dynamic]File_Ref {
+	out: [dynamic]File_Ref
+	for r in refs {if is_resume_file(kind, r.key) {append(&out, r)}}
+	return out
+}
+
+// Copy a stored entry to `dest` under a new date and note.
+copy_entry :: proc(src: Entry, dest, note: string) -> (meta: Meta, err: Err) {
+	tmp := sibling(dest, "mv-new")
+	fresh_dir(tmp) or_return
+	copy_all(entry_data(src), join(tmp, DATA)) or_return
+	meta = src.meta
+	meta.created = now_str()
+	meta.note = note
+	save_json(join(tmp, META), meta) or_return
+	return meta, swap_in(dest, tmp)
+}
+
+// Newest autosave of the live run that holds the same Noita autosave as the live save.
+matching_autosave :: proc(root: string, live: Live, kind: Kind) -> (e: Entry, ok: bool) {
+	want, err := os.read_entire_file(join(live.save00, "world", AUTOSAVE_PLAYER), context.allocator)
+	if err != nil {return}
+	for c in list_entries(join(autosave_dir(root), run_id(live.save00))) {
+		if c.meta.kind != kind {continue}
+		got, gerr := os.read_entire_file(join(run_root(entry_data(c), kind), "world", AUTOSAVE_PLAYER), context.allocator)
+		if gerr == nil && string(got) == string(want) {return c, true}
+	}
+	return
 }
 
 save_named :: proc(root: string, live: Live, kind: Kind, name: string, check: bool) -> (meta: Meta, err: Err) {
@@ -209,6 +255,12 @@ save_named :: proc(root: string, live: Live, kind: Kind, name: string, check: bo
 	dest := join(named_dir(root, kind), n)
 	if os.exists(dest) {return {}, fmt.aprintf("a save named %q already exists", n)}
 	mkdir_all(named_dir(root, kind)) or_return
+	// Mid-run Noita can only resume from its own autosave; reuse the copy taken right after it.
+	if kind != .Unlocks && mid_run(live.save00) {
+		if src, ok := matching_autosave(root, live, kind); ok {
+			return copy_entry(src, dest, fmt.aprintf("from autosave %s", src.meta.created))
+		}
+	}
 	return capture(live, kind, dest, check, "")
 }
 
@@ -227,16 +279,61 @@ backup_to_recent :: proc(root: string, live: Live, kind: Kind, loaded: Loaded, l
 		note = loaded.hash == hash ? fmt.aprintf("loaded from %s", loaded.name) : fmt.aprintf("loaded from %s, then played", loaded.name)
 	}
 	mkdir_all(dir) or_return
-	base := now_str(stamp = true)
-	stamp := base
-	for i := 1; os.exists(join(dir, stamp)); i += 1 {stamp = fmt.aprintf("%s-%02d", base, i)}
+	stamp := unique_stamp(dir)
 	capture(live, kind, join(dir, stamp), false, note) or_return
 	all := list_entries(dir)
 	for old in all[min(max(limit, 1), len(all)):] {os.remove_all(old.path)}
 	return fmt.aprintf("Backed up live %s to Recent (%s)", kind_label(kind), stamp), nil
 }
 
-write_autosave :: proc(root: string, live: Live, kind: Kind, check: bool) -> (meta: Meta, err: Err) {
-	mkdir_all(root) or_return
-	return capture(live, kind, autosave_dir(root), check, "autosave")
+// Sorts after every existing name of the same second, even once older ones are pruned.
+unique_stamp :: proc(dir: string) -> string {
+	base := now_str(stamp = true)
+	next := -1
+	entries, _ := os.read_all_directory_by_path(dir, context.allocator)
+	for e in entries {
+		if e.name == base {
+			next = max(next, 1)
+		} else if strings.has_prefix(e.name, base) && len(e.name) > len(base) + 1 {
+			n, _ := strconv.parse_int(e.name[len(base) + 1:])
+			next = max(next, n + 1)
+		}
+	}
+	return next < 0 ? base : fmt.aprintf("%s-%02d", base, next)
+}
+
+// Copy the live run into its run's autosave group, unless unchanged; then prune.
+write_autosave :: proc(root: string, live: Live, kind: Kind, check: bool, note: string) -> (msg: string, err: Err) {
+	if !has_run(live) {return "Autosave skipped: no run in save00", nil}
+	run := run_id(live.save00)
+	group := join(autosave_dir(root), run)
+	hash := live_hash(live, kind) or_return
+	if prev := list_entries(group); len(prev) > 0 && prev[0].meta.hash == hash {return "Autosave skipped: run unchanged", nil}
+	mkdir_all(group) or_return
+	capture(live, kind, join(group, unique_stamp(group)), check, note) or_return
+	prune_autosaves(root)
+	return fmt.aprintf("Autosaved %s (run %s)%s", kind_label(kind), pretty_run_id(run), note == "" ? "" : fmt.aprintf(", %s", note)), nil
+}
+
+// Newest run first.
+list_autosaves :: proc(root: string) -> [dynamic]Run_Group {
+	out: [dynamic]Run_Group
+	dirs, e := os.read_all_directory_by_path(autosave_dir(root), context.allocator)
+	if e != nil {return out}
+	for d in dirs {
+		if d.type != .Directory || strings.contains(d.name, ".mv-") {continue}
+		if en := list_entries(d.fullpath); len(en) > 0 {append(&out, Run_Group{d.name, en})}
+	}
+	slice.sort_by(out[:], proc(a, b: Run_Group) -> bool {return a.entries[0].meta.created > b.entries[0].meta.created})
+	return out
+}
+
+prune_autosaves :: proc(root: string) {
+	for g, i in list_autosaves(root) {
+		if i >= AUTOSAVE_RUNS {
+			os.remove_all(join(autosave_dir(root), g.run))
+			continue
+		}
+		for old in g.entries[min(AUTOSAVES_PER_RUN, len(g.entries)):] {os.remove_all(old.path)}
+	}
 }

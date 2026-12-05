@@ -60,11 +60,14 @@ Action :: struct {
 	entry:   Entry,
 	on_exit: bool,
 	ew:      bool,
+	reset:   bool, // load: reset set pieces
 }
 
 Confirm :: struct {
 	title, body, ok: string,
 	action:          Action,
+	check_label:     string, // optional checkbox, sets action.reset
+	check:           bool,
 }
 
 // A background operation. Inputs and outputs live in its arena.
@@ -79,18 +82,16 @@ Job :: struct {
 	limit:          int,
 	running:        Running,
 	loaded:         Loaded,
-	autosave_hash:  string,
 	// outputs
 	result:         string,
 	err:            Err,
 	new_loaded:     Maybe(Loaded),
-	new_autosave:   Maybe(string),
 }
 
 Lists :: struct {
 	named:    [Kind][dynamic]Entry,
 	recent:   [Kind][dynamic]Entry,
-	autosave: Maybe(Entry),
+	autosave: [dynamic]Run_Group,
 }
 
 Field :: struct {
@@ -112,8 +113,11 @@ App :: struct {
 	name:                  Field,
 	running:               Running,
 	last_poll:             f64,
-	last_autosave:         f64,
+	autosave_seen:         time.Time, // mtime of Noita's .autosave_player we last acted on
+	autosave_pending:      time.Time, // seen changed once; acted on when it holds still
+	want_autosave:         bool,
 	pending_exit_autosave: bool,
+	skip_exit_until:       f64, // a load closed the game; Recent has its state
 	job:                   ^Job,
 	log:                   [dynamic]string,
 	log_seen:              int,
@@ -121,7 +125,8 @@ App :: struct {
 	lists_arena:           virtual.Arena,
 	lists:                 Lists,
 	f_data, f_root, f_ew, f_proxy: Field,
-	f_autosave, f_limit, f_scale: mu.Real,
+	f_limit, f_scale:      mu.Real,
+	f_autosave:            bool,
 }
 
 heap: runtime.Allocator
@@ -161,8 +166,7 @@ refresh_lists :: proc(app: ^App) {
 		app.lists.named[k] = list_entries(named_dir(root, k))
 		app.lists.recent[k] = list_entries(recent_dir(root, k))
 	}
-	e, ok := read_entry(autosave_dir(root))
-	app.lists.autosave = ok ? e : nil
+	app.lists.autosave = list_autosaves(root)
 }
 
 form_load :: proc(app: ^App) {
@@ -171,7 +175,7 @@ form_load :: proc(app: ^App) {
 	field_set(&app.f_root, s.noita_save_root)
 	field_set(&app.f_ew, s.ew_save_state)
 	field_set(&app.f_proxy, s.proxy_exe)
-	app.f_autosave = mu.Real(s.autosave_secs)
+	app.f_autosave = s.autosave
 	app.f_limit = mu.Real(s.recent_limit)
 	app.f_scale = mu.Real(s.ui_scale)
 }
@@ -183,7 +187,7 @@ form_apply :: proc(app: ^App) {
 	s.noita_save_root = strings.clone(field_str(&app.f_root), heap)
 	s.ew_save_state = strings.clone(field_str(&app.f_ew), heap)
 	s.proxy_exe = strings.clone(field_str(&app.f_proxy), heap)
-	s.autosave_secs = max(int(app.f_autosave), 0)
+	s.autosave = app.f_autosave
 	s.recent_limit = max(int(app.f_limit), 1)
 	s.ui_scale = f32(app.f_scale)
 	persist_settings(app)
@@ -200,6 +204,7 @@ persist_settings :: proc(app: ^App) {
 // ---- jobs ----
 
 start_job :: proc(app: ^App, label: string, a: Action, lv: Live) {
+	context.allocator = heap // the ^Thread must outlive the frame's temp allocator
 	j := new(Job, heap)
 	_ = virtual.arena_init_growing(&j.arena)
 	ja := virtual.arena_allocator(&j.arena)
@@ -216,7 +221,6 @@ start_job :: proc(app: ^App, label: string, a: Action, lv: Live) {
 	j.running = app.running
 	l := app.state.loaded[kind_dir(a.kind)]
 	j.loaded = Loaded{strings.clone(l.name, ja), strings.clone(l.hash, ja)}
-	j.autosave_hash = strings.clone(app.state.autosave_hash, ja)
 	j.thread = thread.create_and_start_with_poly_data(j, run_job)
 	app.job = j
 }
@@ -228,8 +232,9 @@ run_job :: proc(j: ^Job) {
 	case .None, .Play:
 	case .Save:
 		check := j.running.noita || (a.kind == .Ew && j.running.proxy)
-		_, j.err = save_named(j.root, j.live, a.kind, a.name, check)
-		j.result = fmt.aprintf("Saved %s %q", kind_label(a.kind), strings.trim_space(a.name))
+		meta: Meta
+		meta, j.err = save_named(j.root, j.live, a.kind, a.name, check)
+		j.result = fmt.aprintf("Saved %s %q%s", kind_label(a.kind), strings.trim_space(a.name), meta.note == "" ? "" : fmt.aprintf(" (%s)", meta.note))
 	case .Delete:
 		if e := remove_all_err(a.entry.path); e != nil {j.err = e}
 		j.result = fmt.aprintf("Deleted %q", a.entry.name)
@@ -259,6 +264,10 @@ job_load :: proc(j: ^Job) -> Err {
 	msg := backup_to_recent(j.root, j.live, a.kind, j.loaded, j.limit) or_return
 	job_log(msg)
 	restore(j.live, a.kind, entry_data(a.entry)) or_return
+	if a.reset {
+		reset_set_pieces(j.live.save00) or_return
+		job_log("Reset set pieces")
+	}
 	j.new_loaded = Loaded{a.entry.name, a.entry.meta.hash}
 	j.result = fmt.aprintf("Loaded %s %q", kind_label(a.kind), a.entry.name)
 	if r.proxy {
@@ -273,23 +282,12 @@ job_load :: proc(j: ^Job) -> Err {
 
 job_autosave :: proc(j: ^Job) -> Err {
 	kind: Kind = j.running.proxy ? .Ew : .Run
-	if !has_run(j.live) {
-		j.result = "Autosave skipped: no run in save00"
-		return nil
-	}
-	if j.autosave_hash != "" {
-		if h, err := live_hash(j.live, kind); err == nil && h == j.autosave_hash {
-			j.result = "Autosave skipped: run unchanged"
-			return nil
-		}
-	}
-	meta := write_autosave(j.root, j.live, kind, !j.action.on_exit) or_return
-	j.new_autosave = meta.hash
-	j.result = fmt.aprintf("Autosaved %s%s", kind_label(kind), j.action.on_exit ? " on game exit" : "")
+	j.result = write_autosave(j.root, j.live, kind, !j.action.on_exit, j.action.on_exit ? "on game exit" : "") or_return
 	return nil
 }
 
 poll_job :: proc(app: ^App) {
+	context.allocator = heap // app.state.loaded may grow here
 	{
 		sync.guard(&worker_mutex)
 		for s in worker_logs {
@@ -308,13 +306,15 @@ poll_job :: proc(app: ^App) {
 	} else {
 		app_log(app, j.result)
 	}
+	if j.action.type == .Load {
+		if j.running.noita {app.skip_exit_until = rl.GetTime() + 2 * POLL_SECS}
+		// The swap rewrote Noita's autosave files; that is not a new Noita autosave.
+		app.autosave_seen = noita_autosave_mtime(app)
+		app.autosave_pending = app.autosave_seen
+	}
 	changed := false
 	if l, ok := j.new_loaded.?; ok {
 		app.state.loaded[strings.clone(kind_dir(j.action.kind), heap)] = Loaded{strings.clone(l.name, heap), strings.clone(l.hash, heap)}
-		changed = true
-	}
-	if h, ok := j.new_autosave.?; ok {
-		app.state.autosave_hash = strings.clone(h, heap)
 		changed = true
 	}
 	if changed {
@@ -333,21 +333,35 @@ poll_game :: proc(app: ^App) {
 	prev := app.running
 	app.running = game_status(app.settings.proxy_exe)
 	if prev.noita != app.running.noita {
-		app_log(app, app.running.noita ? "Noita started" : "Noita exited")
-		if app.running.noita {
-			app.last_autosave = now
-		} else if app.settings.autosave_secs > 0 {
-			app.pending_exit_autosave = true
+		closed_by_load := !app.running.noita && ((app.job != nil && app.job.action.type == .Load) || now < app.skip_exit_until)
+		app_log(app, app.running.noita ? "Noita started" : closed_by_load ? "Noita exited (closed for the load)" : "Noita exited")
+		if !app.running.noita && app.settings.autosave && !closed_by_load {app.pending_exit_autosave = true}
+	}
+	// Follow Noita's own autosaves (every 3 min): copy once its files held still for a poll.
+	if m := noita_autosave_mtime(app); m != app.autosave_seen {
+		if m == app.autosave_pending {
+			app.autosave_seen = m
+			if m != {} && app.running.noita && app.settings.autosave {app.want_autosave = true}
+		} else {
+			app.autosave_pending = m
 		}
 	}
 	if app.job != nil {return}
 	if app.pending_exit_autosave {
 		app.pending_exit_autosave = false
+		app.want_autosave = false
 		run_action(app, {type = .Autosave, on_exit = true})
-	} else if app.running.noita && app.settings.autosave_secs > 0 && now - app.last_autosave >= f64(app.settings.autosave_secs) {
-		app.last_autosave = now
+	} else if app.want_autosave {
+		app.want_autosave = false
 		run_action(app, {type = .Autosave})
 	}
+}
+
+noita_autosave_mtime :: proc(app: ^App) -> time.Time {
+	lv, ok := live(app)
+	if !ok {return {}}
+	fi, e := os.stat(join(lv.save00, "world", AUTOSAVE_PLAYER), context.temp_allocator)
+	return e == nil ? fi.modification_time : {}
 }
 
 // Route an action through a confirmation when it can lose something.
@@ -359,15 +373,27 @@ request :: proc(app: ^App, a: Action) {
 		r := app.running
 		if r.noita || r.proxy {
 			what := r.noita && r.proxy ? "Noita and the Entangled Worlds proxy" : r.noita ? "Noita" : "The Entangled Worlds proxy"
-			fmt.sbprintf(&b, "\n\n%s will be closed and restarted. Progress since the game last wrote its save will be lost.", what)
+			fmt.sbprintf(&b, "\n\n%s will be closed and restarted. Progress since Noita's last autosave (up to 3 min) will be lost.", what)
+		}
+		if a.entry.meta.mid_run {
+			fmt.sbprint(&b, "\n\nThis save was taken mid-run and restores like a crash: Noita will say an autosave was found, choose Restore (\"Nah. Destroy it\" deletes the run). Holy mountains and other set pieces may come back broken.")
 		}
 		if !app.settings.cloud_warned {
 			fmt.sbprint(&b, "\n\nSteam Cloud syncs this save. On the next launch Steam may report a conflict or restore its cloud copy over the loaded save. Turn off Steam Cloud for Noita, or pick the local copy when Steam asks. This warning is shown once.")
 		}
 		ok := r.noita || r.proxy ? "Close game and load" : "Load"
-		app.confirm = Confirm{fmt.aprintf("Load %s", kind_label(a.kind), allocator = heap), strings.to_string(b), ok, clone_action(a)}
+		check := a.entry.meta.mid_run ? "Reset set pieces (fixes broken holy mountains; used ones come back restocked)" : ""
+		app.confirm = Confirm{fmt.aprintf("Load %s", kind_label(a.kind), allocator = heap), strings.to_string(b), ok, clone_action(a), check, false}
+	case .Save:
+		lv, ok := live(app)
+		if a.kind == .Unlocks || !ok || !mid_run(lv.save00) {
+			run_action(app, a)
+			break
+		}
+		body := "Noita is mid-run. This save will restore like a crash: holy mountains and other set pieces may come back broken.\n\nFor an exact save, use Save & Quit in Noita first, then save here."
+		app.confirm = Confirm{"Save mid-run", strings.clone(body, heap), "Save anyway", clone_action(a), "", false}
 	case .Delete:
-		app.confirm = Confirm{"Delete save", fmt.aprintf("Delete \"%s\"? This cannot be undone.", a.entry.name, allocator = heap), "Delete", clone_action(a)}
+		app.confirm = Confirm{"Delete save", fmt.aprintf("Delete \"%s\"? This cannot be undone.", a.entry.name, allocator = heap), "Delete", clone_action(a), "", false}
 	case:
 		run_action(app, a)
 	}
@@ -379,6 +405,9 @@ clone_action :: proc(a: Action) -> Action {
 	c.entry.name = strings.clone(a.entry.name, heap)
 	c.entry.path = strings.clone(a.entry.path, heap)
 	c.entry.meta.hash = strings.clone(a.entry.meta.hash, heap)
+	c.entry.meta.created = strings.clone(a.entry.meta.created, heap)
+	c.entry.meta.note = strings.clone(a.entry.meta.note, heap)
+	c.entry.meta.run = strings.clone(a.entry.meta.run, heap)
 	return c
 }
 
@@ -503,14 +532,19 @@ ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 	return
 }
 
-entry_list :: proc(ctx: ^mu.Context, app: ^App, entries: []Entry) -> (sel: ^Entry) {
+entry_list :: proc(ctx: ^mu.Context, app: ^App, entries: []Entry, show_name := true) -> (sel: ^Entry) {
 	if len(entries) == 0 {
 		dim_label(ctx, "Nothing here yet.")
 		return
 	}
 	mu.layout_row(ctx, {-1})
 	for &e in entries {
-		text := e.meta.note == "" ? fmt.tprintf("%s    %s", e.name, e.meta.created) : fmt.tprintf("%s    %s    (%s)", e.name, e.meta.created, e.meta.note)
+		b := strings.builder_make(context.temp_allocator)
+		if show_name {fmt.sbprintf(&b, "%s    ", e.name)}
+		strings.write_string(&b, e.meta.created)
+		if e.meta.note != "" {fmt.sbprintf(&b, "    (%s)", e.meta.note)}
+		if e.meta.mid_run {strings.write_string(&b, "    [mid-run: restores like a crash]")}
+		text := strings.to_string(b)
 		is_sel := app.selected == e.path
 		if selectable(ctx, text, is_sel) {
 			delete(app.selected, heap)
@@ -564,24 +598,26 @@ recent_tab :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 
 autosave_tab :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 	mu.layout_row(ctx, {-1})
-	s := app.settings.autosave_secs
-	if s == 0 {
-		mu.label(ctx, "Autosave is off. Set an interval in Settings.")
-	} else if s % 60 == 0 {
-		mu.label(ctx, fmt.tprintf("Every %d min while Noita runs, and once when it exits.", s / 60))
+	if app.settings.autosave {
+		mu.label(ctx, fmt.tprintf("Copies the run after each of Noita's autosaves (every 3 min) and when it exits. Newest %d per run, last %d runs.", AUTOSAVES_PER_RUN, AUTOSAVE_RUNS))
 	} else {
-		mu.label(ctx, fmt.tprintf("Every %d s while Noita runs, and once when it exits.", s))
+		mu.label(ctx, "Autosave is off. Turn it on in Settings.")
 	}
-	e, ok := app.lists.autosave.?
-	if !ok {
+	if len(app.lists.autosave) == 0 {
 		dim_label(ctx, "No autosave yet.")
 		return
 	}
-	mu.label(ctx, fmt.tprintf("%s    %s", kind_label(e.meta.kind), e.meta.created))
-	_, have_live := live(app)
+	sel: ^Entry
+	for g in app.lists.autosave {
+		mu.layout_row(ctx, {-1})
+		dim_label(ctx, fmt.tprintf("Run started %s", pretty_run_id(g.run)))
+		if s := entry_list(ctx, app, g.entries[:], show_name = false); s != nil {sel = s}
+	}
 	mu.layout_row(ctx, {140})
-	if button_if(ctx, "Load autosave", app.job == nil && have_live) {
-		e.name = "autosave"
+	_, have_live := live(app)
+	if button_if(ctx, "Load selected", sel != nil && app.job == nil && have_live) {
+		e := sel^
+		e.name = fmt.tprintf("autosave %s", e.meta.created)
 		act = {type = .Load, kind = e.meta.kind, entry = e}
 	}
 	return
@@ -606,13 +642,12 @@ settings_tab :: proc(ctx: ^mu.Context, app: ^App) {
 	mu.label(ctx, "")
 	dim_label(ctx, "required for Entangled Worlds; no default")
 	mu.layout_row(ctx, {230, 120})
-	mu.label(ctx, "Autosave interval (s, 0 = off)")
-	mu.number(ctx, &app.f_autosave, 10, "%.0f")
+	mu.label(ctx, "Autosave")
+	mu.checkbox(ctx, "after Noita's autosaves and on exit", &app.f_autosave)
 	mu.label(ctx, "Recent entries per kind")
 	mu.number(ctx, &app.f_limit, 1, "%.0f")
 	mu.label(ctx, "UI scale (0 = auto)")
 	mu.number(ctx, &app.f_scale, 0.05, "%.2f")
-	app.f_autosave = clamp(app.f_autosave, 0, 86400)
 	app.f_limit = clamp(app.f_limit, 1, 1000)
 	app.f_scale = clamp(app.f_scale, 0, 4)
 	mu.layout_row(ctx, {230, -1})
@@ -641,7 +676,7 @@ detect_save_root_cached :: proc() -> string {
 }
 
 confirm_window :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
-	c, ok := app.confirm.?
+	c, ok := &app.confirm.?
 	if !ok {return}
 	w, h := ui_size()
 	cw, ch := min(w - 40, i32(520)), min(h - 40, i32(260))
@@ -656,16 +691,18 @@ confirm_window :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 		mu.layout_row(ctx, {-1})
 		mu.label(ctx, c.title)
 		mu.text(ctx, c.body)
+		if c.check_label != "" {mu.checkbox(ctx, c.check_label, &c.check)}
 		mu.layout_row(ctx, {120, 180})
 		if .SUBMIT in mu.button(ctx, "Cancel") {close = true}
 		if .SUBMIT in mu.button(ctx, c.ok) {
 			act = c.action
+			act.reset = c.check
 			close = true
 		}
 		mu.end_window(ctx)
 	}
 	// Cancel is the default.
-	if rl.IsKeyPressed(.ESCAPE) || rl.IsKeyPressed(.ENTER) {close = true}
+	if key_pressed(.ESCAPE) || key_pressed(.ENTER) {close = true}
 	if close {app.confirm = nil}
 	return
 }
@@ -720,12 +757,14 @@ main :: proc() {
 	shot, want_shot := os.lookup_env("NMV_SCREENSHOT", heap)
 	if t, ok := os.lookup_env("NMV_TAB", heap); ok {app.tab = Tab(clamp(int(t[0] - '0'), 0, len(Tab) - 1))}
 	frames := 0
+	when HARNESS {harness_init()}
 
 	for !rl.WindowShouldClose() {
 		context.allocator = context.temp_allocator
 		poll_job(app)
 		poll_game(app)
 		update_scale(app.settings.ui_scale)
+		when HARNESS {if harness_frame(app) {break}}
 
 		ui_input(ctx)
 		mu.begin(ctx)
@@ -733,6 +772,7 @@ main :: proc() {
 		confirmed := confirm_window(ctx, app)
 		mu.end(ctx)
 		ui_render(ctx)
+		when HARNESS {harness_after_render()}
 
 		if act.type != .None {request(app, act)}
 		if confirmed.type != .None {run_action(app, confirmed)}
