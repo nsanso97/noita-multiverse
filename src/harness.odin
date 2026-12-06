@@ -15,6 +15,15 @@ key_pressed :: proc(k: rl.KeyboardKey) -> bool {
 	when HARNESS {return hs.raw_key == k} else {return rl.IsKeyPressed(k)}
 }
 
+key_pressed_repeat :: proc(k: rl.KeyboardKey) -> bool {
+	when HARNESS {return hs.raw_key == k} else {return rl.IsKeyPressed(k) || rl.IsKeyPressedRepeat(k)}
+}
+
+// Names an icon-only widget so the harness can click it (no-op in normal builds).
+hname :: proc(name: string, r: mu.Rect) {
+	when HARNESS {append(&hs.names, Shown{name, r, {}})}
+}
+
 when HARNESS {
 
 Step_Kind :: enum {
@@ -50,6 +59,7 @@ hs: struct {
 	frame:      virtual.Arena, // texts of the last rendered frame
 	batch:      virtual.Arena, // current command batch
 	texts:      [dynamic]Shown,
+	names:      [dynamic]Shown, // icon-only widgets, filled during ui()
 	steps:      [dynamic]Step,
 	lines:      [dynamic]string,
 	id:         string,
@@ -71,6 +81,7 @@ harness_init :: proc() {
 	_ = virtual.arena_init_growing(&hs.frame)
 	_ = virtual.arena_init_growing(&hs.batch)
 	hs.texts = make([dynamic]Shown, heap)
+	hs.names = make([dynamic]Shown, heap)
 	hs.steps = make([dynamic]Step, heap)
 	hs.lines = make([dynamic]string, heap)
 	fmt.eprintln("harness: listening in", hs.dir)
@@ -118,6 +129,7 @@ harness_after_render :: proc() {
 }
 
 harness_input :: proc(ctx: ^mu.Context) {
+	clear(&hs.names)
 	c := hs.cur
 	if c.kind == .Move {hs.mx, hs.my = c.x, c.y}
 	mu.input_mouse_move(ctx, hs.mx, hs.my)
@@ -138,7 +150,7 @@ harness_begin_render :: proc() {
 
 harness_text :: proc(c: ^mu.Command_Text) {
 	s := strings.clone(c.str, virtual.arena_allocator(&hs.frame))
-	append(&hs.texts, Shown{s, {c.pos.x, c.pos.y, text_width(c.font, c.str), FONT_SIZE}, c.color})
+	append(&hs.texts, Shown{s, {c.pos.x, c.pos.y, text_w(face_of(c.font), c.str), LINE_H}, c.color})
 }
 
 @(private = "file")
@@ -197,6 +209,12 @@ find_text :: proc(text: string, nth: int) -> (Shown, bool) {
 			if n == nth {return t, true}
 		}
 	}
+	for t in hs.names {
+		if t.text == text {
+			n += 1
+			if n == nth {return t, true}
+		}
+	}
 	return {}, false
 }
 
@@ -224,33 +242,33 @@ key_by_name :: proc(name: string) -> (mu.Key, bool) {
 }
 
 @(private = "file")
-atoi :: proc(s: string) -> int {
+to_int :: proc(s: string) -> int {
 	n, _ := strconv.parse_int(s)
 	return n
 }
 
 // Commands:
-//   click TEXT | shiftclick TEXT (edits number fields) | clicknth N TEXT | clickoff DX DY TEXT | clickat X Y   (microui units)
-//   type TEXT | key NAME [COUNT] (backspace delete enter escape left right home end) | scroll DY
+//   click TEXT (drawn text or an icon button name: Rename Pin Unpin More) | dblclick TEXT | shiftclick TEXT (edits number fields) | clicknth N TEXT | clickoff DX DY TEXT | clickat X Y   (microui units) | hover TEXT | hoverat X Y
+//   type TEXT | key NAME [COUNT] (up down backspace delete enter escape left right home end) | scroll DY
 //   wait SECS | idle [TIMEOUT]   (until no background job) | dump | shot FILE.png | quit
 @(private = "file")
 exec :: proc(app: ^App, line: string) -> bool {
 	cmd, rest := cut(line)
 	ba := virtual.arena_allocator(&hs.batch)
 	switch cmd {
-	case "click", "clicknth", "clickoff", "shiftclick":
+	case "click", "clicknth", "clickoff", "shiftclick", "dblclick":
 		nth := 1
 		dx, dy: int
 		text := rest
 		if cmd == "clicknth" {
 			a: string
 			a, text = cut(rest)
-			nth = atoi(a)
+			nth = to_int(a)
 		} else if cmd == "clickoff" {
 			a, b: string
 			a, text = cut(rest)
 			b, text = cut(text)
-			dx, dy = atoi(a), atoi(b)
+			dx, dy = to_int(a), to_int(b)
 		}
 		t, ok := find_text(text, nth)
 		if !ok {
@@ -259,11 +277,33 @@ exec :: proc(app: ^App, line: string) -> bool {
 		}
 		if cmd == "shiftclick" {step({kind = .Key_Down, key = .SHIFT})}
 		click_at(t.rect.x + t.rect.w / 2 + i32(dx), t.rect.y + t.rect.h / 2 + i32(dy))
+		if cmd == "dblclick" {
+			step({kind = .Down})
+			step({kind = .Up})
+			step({kind = .Idle})
+		}
 		if cmd == "shiftclick" {step({kind = .Key_Up, key = .SHIFT})}
 		out(fmt.tprintf("%s: %q", cmd, text))
+	case "hover", "hoverat":
+		x, y: i32
+		if cmd == "hover" {
+			t, ok := find_text(rest, 1)
+			if !ok {
+				out(fmt.tprintf("error: no text %q on screen", rest))
+				return false
+			}
+			x, y = t.rect.x + t.rect.w / 2, t.rect.y + t.rect.h / 2
+		} else {
+			a, b := cut(rest)
+			x, y = i32(to_int(a)), i32(to_int(b))
+		}
+		step({kind = .Move, x = x, y = y})
+		step({kind = .Idle})
+		step({kind = .Idle})
+		out(fmt.tprintf("%s: %d %d", cmd, x, y))
 	case "clickat":
 		a, b := cut(rest)
-		click_at(i32(atoi(a)), i32(atoi(b)))
+		click_at(i32(to_int(a)), i32(to_int(b)))
 		out(fmt.tprintf("clickat: %s", rest))
 	case "type":
 		step({kind = .Text, text = strings.clone(rest, ba)})
@@ -271,11 +311,13 @@ exec :: proc(app: ^App, line: string) -> bool {
 		out(fmt.tprintf("type: %q", rest))
 	case "key":
 		name, cnt := cut(rest)
-		n := cnt == "" ? 1 : atoi(cnt)
+		n := cnt == "" ? 1 : to_int(cnt)
 		for _ in 0 ..< n {
 			switch name {
 			case "escape":
 				step({kind = .Raw_Key, raw = .ESCAPE})
+			case "up", "down":
+				step({kind = .Raw_Key, raw = name == "up" ? .UP : .DOWN})
 			case "enter":
 				step({kind = .Raw_Key, raw = .ENTER})
 				fallthrough
@@ -292,7 +334,7 @@ exec :: proc(app: ^App, line: string) -> bool {
 		step({kind = .Idle})
 		out(fmt.tprintf("key: %s x%d", name, n))
 	case "scroll":
-		step({kind = .Scroll, y = i32(atoi(rest))})
+		step({kind = .Scroll, y = i32(to_int(rest))})
 		step({kind = .Idle})
 		out(fmt.tprintf("scroll: %s", rest))
 	case "wait":
@@ -304,6 +346,10 @@ exec :: proc(app: ^App, line: string) -> bool {
 		if rest != "" {secs, _ = strconv.parse_f64(rest)}
 		hs.wait_idle = true
 		hs.wait_until = rl.GetTime() + secs
+	case "size": // size W H, in units
+		w, _, h := strings.partition(rest, " ")
+		rl.SetWindowSize(i32(f32(to_int(w)) * k), i32(f32(to_int(h)) * k))
+		out(fmt.tprintf("size: %s", rest))
 	case "dump":
 		dump(app)
 	case "shot":
@@ -322,16 +368,20 @@ exec :: proc(app: ^App, line: string) -> bool {
 dump :: proc(app: ^App) {
 	job := app.job == nil ? "none" : app.job.label
 	out(fmt.tprintf("tab: %v  noita: %v  proxy: %v  job: %s  scale: %.2f", app.tab, app.running.noita, app.running.proxy, job, ui_scale))
+	out(fmt.tprintf("window: screen %dx%d render %dx%d os %.2f k %.3f", rl.GetScreenWidth(), rl.GetScreenHeight(), rl.GetRenderWidth(), rl.GetRenderHeight(), os_scale, k))
 	out(fmt.tprintf("selected: %q", app.selected))
 	if c, ok := app.confirm.?; ok {
 		out(fmt.tprintf("confirm: %q [%s]", c.title, c.ok))
-		for l in strings.split_lines(c.body, context.temp_allocator) {out(fmt.tprintf("  | %s", l))}
+		for l in strings.split_lines(c.warn, context.temp_allocator) {out(fmt.tprintf("  | %s", l))}
+		if c.check_label != "" {out(fmt.tprintf("  [ ] %s (%v)", c.check_label, c.check))}
 	} else {
 		out("confirm: none")
 	}
+	out("icon buttons (x y w h):")
+	for t in hs.names {out(fmt.tprintf("  %4d %4d %4d %3d   %q", t.rect.x, t.rect.y, t.rect.w, t.rect.h, t.text))}
 	out("screen (x y w h, * = dimmed/disabled):")
 	for t in hs.texts {
-		mark := t.color.r < 140 ? "*" : " "
+		mark := t.color == COL_DIM || t.color == COL_DISABLED ? "*" : " "
 		out(fmt.tprintf("  %4d %4d %4d %3d %s %q", t.rect.x, t.rect.y, t.rect.w, t.rect.h, mark, t.text))
 	}
 }

@@ -160,11 +160,24 @@ The app never loses data without a warning. Every write to the live save happens
 
 **Odin with raylib and microui**, both from Odin's vendor collection. A debug build takes about 0.5 s and a release build about 5 s; build time decided the choice. microui handles layout and widgets, raylib draws them and handles input.
 
-The UI follows the OS display scale (per-monitor DPI on Windows, `Xft.dpi` under X11/XWayland). Text uses an embedded Open Sans (Apache-2.0), rasterized at the physical size so it stays sharp at fractional scales. A UI scale setting (0 = auto) overrides the detected value.
+The UI follows the OS display scale (per-monitor DPI on Windows, `Xft.dpi` under X11/XWayland); a UI scale setting (0 = auto) overrides it. The UI is drawn on a pixel grid like Noita's own: one layout unit is one pixel of the art, scaled by the integer `round(2 * scale)` with point filtering, so text and sprites are always crisp.
 
 The Windows exe is cross-compiled from Fedora. Odin compiles to a Windows object file, and `lld-link` links it against the MSVC CRT and Windows SDK libraries downloaded with `xwin`. `build.sh windows` runs both steps.
 
 Rust with egui was tried first and dropped because builds took minutes. Also considered: Rust with Slint, Python with Tkinter or PySide6, Go with Fyne, C# with Avalonia, and Free Pascal with Lazarus.
+
+## UI
+
+Styled after Noita's own UI, with as little text as possible. Everything sits on a pixel grid (1 unit = 1 art pixel, drawn at an integer scale, no filtering, no rounded corners); spacing uses one scale (2/4/6/8/12): 2 between rows, 6 between panels and the window margin, 8 inside panels and between detail blocks, 12 in dialogs. Row and button heights follow the active font's line height.
+
+- **Look:** the palette and shapes come from the game's assets, read at runtime from the user's install (`data.wak` and `data/fonts/`); nothing of Nolla's is stored in the repo. Panels are the `9piece0` 9-slice (gold for the header and dialogs, gray for the panes), slots are `quick_inventory_box` (hover and highlight variants), tooltips follow `info_box`, list rows follow the `save_slot` banners (flat `#212332`, 1px `#9d9ea4` hover outline, gold outline when selected), tabs and buttons are flat boxes in the tab colours, text is `font_pixel` tinted `#cccccc` (dim `#948064`, titles `#eda949`). Icons not in the game (clock, pin, location, heart, more, pencil, check, arrows) are drawn in code from small bitmaps.
+- **Without the install** the same layout is drawn with flat rectangles in the same palette, the embedded Departure Mono font (SIL OFL, `assets/FONTS.txt`) and "..." where icons are missing.
+- **Header:** status squares (Noita, Proxy when configured), Play, Play EW, Latest (newest save of the tab's kind, with the usual confirmation). Tabs: Runs, Unlocks, EW, Settings, and a filter box. One log line at the bottom (click it for the history).
+- **List:** a name box with Save, then sections Saves, Autosaves (current run, or the latest if the live save has none), earlier runs (collapsed, "Run MM-DD HH:MM"), Recent. A row is the name and a dim relative time; pinned rows get a pin icon. No badges: the section says what it is. Click selects, double-click or Enter loads, Up/Down move.
+- **Detail pane**, laid out like Noita's inventory: name left and clock + age right on one line (exact time and note in the tooltip); heart and HP, gold icon and gold (dimmed with a clock icon when they are as of the last Save & Quit, tooltip "as of HH:MM") left and location icon + biome right on one line (the biome drops to its own line if it doesn't fit); perks as a wrapping icon row with stack counts; loose spells and flasks/items in wrapping slot grids; last, each wand as its sprite plus a wrapping grid of slots aligned under the first slot (always-cast first, in highlighted slots) holding spell icons on item-type backgrounds. No section titles. Hovering a wand shows an info box with the stat grid (icon, dim label, right-aligned value); spells, items and perks show their name and details. Data comes from `player.xml` and the game's `data.wak` (`runinfo.odin`), and from the binary `.autosave_*` files when the save is newer than `player.xml` (`autosave.odin`, best effort). Buttons: Load, Rename (stored) or Pin (autosave, Recent) as an icon, and a more menu with Delete. Stored saves ask before deleting; Recent and autosave entries don't.
+- **Dialogs:** Cancel is the default (Enter and Escape cancel; the rename dialog takes Enter). Load asks `Load "name"?`, with a warning line when it closes Noita ("losing recent progress") and, for mid-run saves, "On launch choose Restore" plus a "Reset holy mountains" checkbox (tooltip: "Restocks used ones"). Saving while Noita is mid-run asks "Save mid-run?" with "Restores like a crash". The Steam Cloud caution is a one-line notice after the first load, with "Don't show again".
+- **Pin:** `pinned` in `meta.json`; pruning of Recent and autosaves skips pinned entries and they don't count toward the limits.
+- Settings fields show the auto-detected value as their placeholder. "Noita" there overrides install detection.
 
 ## Open questions and next steps
 
@@ -186,4 +199,5 @@ Rust with egui was tried first and dropped because builds took minutes. Also con
 
 ### Out of scope for the prototype
 
-Usability polish, run previews (depth, health, wand list from `player.xml`), and an installer. These come after the prototype shows what the workflow should be.
+An installer. These come after the prototype shows what the workflow should be.
+- **Font setting:** Settings has a Font button that cycles through Noita (`font_pixel` from the install, the default when found), Departure Mono (pixel; default without an install) and IBM Plex Sans. It applies with Apply and is stored as `font` in `settings.json`; an unknown value falls back to the default. All fonts share Noita's 11-unit line, baseline and cap middle, so row heights and layout are identical. Sizes are matched to font_pixel (caps 6 units, x-height 5): Departure Mono is rasterized at its native em and each of its pixels drawn as a whole number of physical pixels (`floor(0.75 S + 0.5)`: 2 at scale 1.0, 2 at 1.5, 3 at 2.0; caps 8 / 5.3 / 6 units), so it is crisp at every scale; Plex Sans (bilinear, re-rasterized per scale) gets caps halfway between Noita's and Departure Mono's. Fonts and licences are listed in `assets/FONTS.txt`.

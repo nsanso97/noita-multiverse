@@ -126,6 +126,7 @@ Meta :: struct {
 	note:    string,
 	run:     string, // run start stamp, "" for unlocks
 	mid_run: bool, // resumes via Noita's "autosave found" Restore
+	pinned:  bool, // never pruned (Recent and autosaves)
 }
 
 Entry :: struct {
@@ -233,6 +234,7 @@ copy_entry :: proc(src: Entry, dest, note: string) -> (meta: Meta, err: Err) {
 	meta = src.meta
 	meta.created = now_str()
 	meta.note = note
+	meta.pinned = false
 	save_json(join(tmp, META), meta) or_return
 	return meta, swap_in(dest, tmp)
 }
@@ -281,9 +283,25 @@ backup_to_recent :: proc(root: string, live: Live, kind: Kind, loaded: Loaded, l
 	mkdir_all(dir) or_return
 	stamp := unique_stamp(dir)
 	capture(live, kind, join(dir, stamp), false, note) or_return
-	all := list_entries(dir)
-	for old in all[min(max(limit, 1), len(all)):] {os.remove_all(old.path)}
+	prune_unpinned(list_entries(dir)[:], max(limit, 1))
 	return fmt.aprintf("Backed up live %s to Recent (%s)", kind_label(kind), stamp), nil
+}
+
+// Remove all but the newest `keep` unpinned entries (newest first); pinned ones are kept and don't count.
+prune_unpinned :: proc(entries: []Entry, keep: int) {
+	n := 0
+	for e in entries {
+		if e.meta.pinned {continue}
+		n += 1
+		if n > keep {os.remove_all(e.path)}
+	}
+}
+
+set_pinned :: proc(path: string, pinned: bool) -> Err {
+	e, ok := read_entry(path)
+	if !ok {return fmt.aprintf("cannot read %s", path)}
+	e.meta.pinned = pinned
+	return save_json(join(path, META), e.meta)
 }
 
 // Sorts after every existing name of the same second, even once older ones are pruned.
@@ -330,10 +348,9 @@ list_autosaves :: proc(root: string) -> [dynamic]Run_Group {
 
 prune_autosaves :: proc(root: string) {
 	for g, i in list_autosaves(root) {
-		if i >= AUTOSAVE_RUNS {
+		prune_unpinned(g.entries[:], i >= AUTOSAVE_RUNS ? 0 : AUTOSAVES_PER_RUN)
+		if i >= AUTOSAVE_RUNS && !slice.any_of_proc(g.entries[:], proc(e: Entry) -> bool {return e.meta.pinned}) {
 			os.remove_all(join(autosave_dir(root), g.run))
-			continue
 		}
-		for old in g.entries[min(AUTOSAVES_PER_RUN, len(g.entries)):] {os.remove_all(old.path)}
 	}
 }

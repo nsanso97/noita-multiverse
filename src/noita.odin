@@ -111,14 +111,14 @@ unflz :: proc(data: []u8) -> (out: []u8, ok: bool) {
 				ref = len(buf) - ofs - 8191
 			}
 			ref -= 1
-			if ref < 0 {return}
+			if ref < 0 || len(buf) + length + 3 > rsize {return}
 			for _ in 0 ..< length + 3 {
 				append(&buf, buf[ref])
 				ref += 1
 			}
 		} else {
 			n := ctrl + 1
-			if ip + n > len(src) {return}
+			if ip + n > len(src) || len(buf) + n > rsize {return}
 			append(&buf, ..src[ip:ip + n])
 			ip += n
 		}

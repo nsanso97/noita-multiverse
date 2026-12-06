@@ -271,3 +271,28 @@ reset_set_pieces_deletes_scene_files :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(join(w, "chunk_0")))
 	testing.expect_value(t, reset_set_pieces(f.live.save00), nil) // already gone
 }
+
+@(test)
+pinned_entries_survive_pruning :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("pin")
+	defer os.remove_all(f.root)
+	set_session(f, "20260101-000000")
+	for i in 0 ..< 3 {
+		put(join(f.live.save00, "player.xml"), fmt.aprintf("p%d", i))
+		write_autosave(f.store, f.live, .Run, false, "")
+	}
+	group := join(autosave_dir(f.store), "20260101-000000")
+	es := list_entries(group)
+	testing.expect_value(t, len(es), 3)
+	testing.expect_value(t, set_pinned(es[2].path, true), nil)
+	prune_unpinned(list_entries(group)[:], 1)
+	left := list_entries(group)
+	testing.expect_value(t, len(left), 2)
+	testing.expect(t, left[1].meta.pinned)
+	testing.expect_value(t, set_pinned(left[1].path, false), nil)
+	prune_unpinned(list_entries(group)[:], 1)
+	testing.expect_value(t, len(list_entries(group)), 1)
+}

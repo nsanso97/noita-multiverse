@@ -6,15 +6,20 @@ How to build, test and investigate. What the app does and why is in `DESIGN.md`.
 
 | File | Contents |
 | --- | --- |
-| `src/main.odin` | App state, UI tabs, confirmations, background jobs (save/load/autosave), game polling |
+| `src/main.odin` | App state, confirmations (`request`), background jobs (save/load/autosave), game polling, main loop |
+| `src/ui.odin` | The UI in pixel units: header, tabs, list pane, detail pane, settings, dialogs (`confirm_window`), widgets (`button`, `icon_button`, `check_box`), tooltips (`tip_*`, `draw_tip`), spacing scale `SP1`..`SP5` |
+| `src/details.odin` | Run details in the detail pane: `draw_run_details`, per-save `Run_Info` cache (worker threads), slots and grids, wand/spell/item tooltips |
+| `src/pixel.odin` | Pixel-art drawing on microui's `Command_Icon`: shapes (9-slice panels, slots, boxes), code-drawn bitmap icons (`Bmp`), Noita sprites from `data.wak` (`sprite`, `sprite_idx`), `assets_load` (skin, fonts) |
+| `src/runinfo.odin`, `gamedata.odin`, `wak.odin`, `noita_install.odin` | Data layer: reads `player.xml` and Noita's `data.wak` (perks, spells, icons, names) |
+| `src/autosave.odin` | Best-effort reader for the binary `.autosave_player` / `_world_state` (`read_autosave`): wands, spells, perks, visited biomes, session. Entity headers are scanned, the tree is rebuilt from child counts, anchors give the rest; any failed check returns false. Merged into `Run_Info` by `merge_autosave` in `runinfo.odin` |
 | `src/saves.odin` | Stored saves: capture, restore, hashing, Recent, autosave groups and pruning |
 | `src/noita.odin` | Noita specifics: autosave marker, resume files, run id, FastLZ (`unflz`), set-piece reset |
 | `src/config.odin` | Settings and state JSON |
 | `src/game.odin`, `game_windows.odin` | Process detection, close (SIGTERM then kill), Steam/proxy launch |
 | `src/fsutil.odin` | File helpers, `Err` |
-| `src/render.odin` | raylib drawing of microui commands, HiDPI scale, embedded font |
+| `src/render.odin` | raylib drawing of microui commands, integer pixel scale `S` (units to physical px), the Font setting (`Font_Id`, `FONT_DEFS`: Noita's `font_pixel` / `font_small_numbers` atlases from `<install>/data/fonts`, or embedded Departure Mono / IBM Plex Sans from `assets/`; all share an 11-unit line; `set_metrics` derives row/button heights from the line height), palette and microui theme, `draw_frame` override |
 | `src/harness.odin` | Test harness, compiled only with `-define:HARNESS=true` |
-| `src/saves_test.odin` | Unit tests on temp folders |
+| `src/saves_test.odin`, `runinfo_test.odin`, `autosave_test.odin` | Unit tests on temp folders; autosave tests use `.tmp/autosave-re/samples/001` (skipped if absent) and fuzz truncated/corrupt input |
 
 ## Build
 
@@ -29,24 +34,30 @@ How to build, test and investigate. What the app does and why is in `DESIGN.md`.
 
 `./build.sh harness` builds `build/noita-multiverse-harness`. All harness code sits behind `HARNESS :: #config(HARNESS, false)`; check that normal builds stay clean with `strings build/noita-multiverse | grep -c shiftclick` (expect 0).
 
-The harness ignores real input and reads commands from `$NMV_HARNESS_DIR` (default `.tmp/harness`). Drive it with `./harness.sh 'cmd' 'cmd' ...`, which sends one batch and prints the result:
+The harness ignores real input and reads commands from `$NMV_HARNESS_DIR` (default `.tmp/harness`). Run it headless so no window appears on the desktop:
+
+```
+./harness.sh --start    # gamescope --backend headless 1280x800, ~8 s; uses XDG_DATA_HOME=$PWD/.tmp/xdg unless set
+./harness.sh 'click Runs' dump 'shot /abs/path.png'
+./harness.sh --stop     # quit, then kill gamescope by the PID in .tmp/harness/gamescope.pid
+```
+
+Headless has an OS scale of 1.00, so test other sizes with `ui_scale` in the sandbox `settings.json` (restart to apply). One UI unit is one pixel of Noita's UI art and `S = round(2 * scale)` physical pixels (scale 1 is 2x, 1.5 is 3x); the window is 660x460 units, 1320x920 px at scale 1. Coordinates in harness commands are units. For the no-Noita fallback start with `HOME=$PWD/.tmp/nohome` (an empty dir) so the install isn't found.
+
+`./harness.sh 'cmd' 'cmd' ...` sends one batch and prints the result:
 
 | Command | Effect |
 | --- | --- |
-| `click TEXT`, `shiftclick TEXT`, `clicknth N TEXT`, `clickoff DX DY TEXT` | Click drawn text (exact match, including notes like `[mid-run: restores like a crash]`) |
-| `clickat X Y` | Click a UI position. Text boxes have no text to match: the Runs name box is `clickat 100 68` |
-| `type TEXT`, `key NAME [N]`, `scroll DY` | Keyboard and wheel |
+| `click TEXT`, `dblclick TEXT`, `shiftclick TEXT`, `clicknth N TEXT`, `clickoff DX DY TEXT` | Click drawn text (exact match; list rows are their name, e.g. `click Cave dive v2`). Text buttons: `Save`, `Load`, `Delete` (in the More menu), `Latest`, `Play`, `Play EW`, `Cancel`, `OK`. Icon buttons have harness-only names, listed by `dump`: `Rename`, `Pin`, `Unpin`, `More`. A dialog's buttons come after the main window's, so use `clicknth 2 Load` to confirm a load |
+| `hover TEXT`, `hoverat X Y` | Move the cursor (tooltips). Wand sprites have no text: use `hoverat` |
+| `clickat X Y` | Click a UI position in units. Text boxes have no text to match: the save-name box is `clickat 60 28` |
+| `type TEXT`, `key NAME [N]`, `scroll DY` | Keyboard (`up`, `down`, `enter`, `escape`, `backspace`, ...) and wheel |
 | `wait S`, `idle [T]` | Wait seconds; wait until no job runs |
-| `dump` | Print status, open confirmation and all drawn text with positions (`*` = dimmed) |
+| `size W H` | Resize the window (units) |
+| `dump` | Print status, window size, open confirmation and all drawn text with positions (`*` = dimmed) |
 | `shot FILE`, `quit` | Screenshot (absolute path); exit |
 
-Run it against a separate data folder so real stored saves aren't touched:
-
-```
-XDG_DATA_HOME=$PWD/.tmp/xdg ./build/noita-multiverse-harness &
-```
-
-For a fake Noita, point the save root setting at a folder under `.tmp/` and use shell scripts named `noita.exe` / `noita_proxy` that loop forever as stand-ins for the processes. Only ever signal those by verified PID, never by name: the real game uses the same name.
+Use a sandbox save root: copy the real one into `.tmp/fake-root/` and set `noita_save_root` in `.tmp/xdg/noita-multiverse/settings.json` to it. For a fake Noita, use shell scripts named `noita.exe` / `noita_proxy` that loop forever as stand-ins for the processes. Only ever signal those by verified PID, never by name: the real game uses the same name.
 
 ## Investigating Noita's saves
 
@@ -60,4 +71,4 @@ For a fake Noita, point the save root setting at a folder under `.tmp/` and use 
 
 Tested end to end on Linux with real Noita under Proton and gamescope (see "Verified with Noita" in `DESIGN.md`). Not yet tested: unlocks swap under an unrelated run, Entangled Worlds with the real proxy, the Windows build on Windows.
 
-Known UX rough edges: Recent entries repeat the timestamp; the "Live save:" log line goes stale after a settings change; the single-slot `autosave/data` from earlier builds is ignored but not cleaned up.
+Known UX rough edges: Recent entries repeat the timestamp; the "Save:" log line goes stale after a settings change; the single-slot `autosave/data` from earlier builds is ignored but not cleaned up.
