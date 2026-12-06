@@ -585,7 +585,7 @@ settings_tab :: proc(app: ^App) {
 			spacer(1, SP2)
 			dir_row("set.ew", "EW states", &app.f_ew, default_ew_state(), fw, "Entangled Worlds save_state folder")
 			if row("set.proxy", "EW proxy", &app.f_proxy, "", fw, hint = "not set", browse = true) {
-				picker_open(&app.f_proxy, {title = "Entangled Worlds proxy", patterns = {PROXY_GLOB}})
+				picker_open(&app.f_proxy, {title = "Entangled Worlds proxy" })
 			}
 			spacer(1, SP2)
 			if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {

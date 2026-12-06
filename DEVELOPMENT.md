@@ -82,6 +82,6 @@ Tag the commit `vX.Y.Z` (or `vX.Y.Z-rc.1`), push the commit and the tag, then ru
 
 ## Status
 
-Tested end to end on Linux with real Noita under Proton and gamescope (see "Verified with Noita" in `DESIGN.md`). Not yet tested: progress swap under an unrelated run, Entangled Worlds with the real proxy, the Windows build on Windows.
+Tested end to end on Linux with real Noita under Proton and gamescope (see "Verified with Noita" in `DESIGN.md`). The real proxy was tested manually on Linux (save timing, seed conversion, connection detection); the app's EW code paths are not yet tested against it. Not yet tested: progress swap under an unrelated run, the Windows build on Windows.
 
 Known UX rough edges: Recent entries repeat the timestamp; the "Save:" log line goes stale after a settings change; `autosave/` and `unlocks/` folders (old name) from earlier builds are ignored but not cleaned up; "loaded from A, then played" always says played, since a run load keeps the live progress and the hashes differ.

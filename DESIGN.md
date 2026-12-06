@@ -2,7 +2,7 @@
 
 ## Goal
 
-A small desktop GUI app, for Windows and Linux, that keeps multiple named Noita runs (with their progress) and Entangled Worlds saves, and launches the game.
+A small desktop GUI app, for Windows and Linux, that keeps multiple named Noita runs (with their progress), attaches the Entangled Worlds proxy's world state to the runs played through it, and launches the game.
 
 Noita has one save slot (`save00`). Save & Quit resumes that run, and dying wipes it. Progress (unlocked spells, perks, orbs) sit in the same slot, under `persistent/`.
 
@@ -12,7 +12,7 @@ Building, the test harness and tools for investigating Noita's saves are in `DEV
 
 ## Features
 
-The app manages two kinds of save (run, Entangled Worlds), copies the live state to Recent after every Save & Quit, and launches the game.
+The app manages one kind of save, the run. It copies the live state to Recent after every Save & Quit and launches the game. A run played through Entangled Worlds (EW) is a normal run that may also carry the proxy's `save_state/`.
 
 ### Terms
 
@@ -21,9 +21,10 @@ The app manages two kinds of save (run, Entangled Worlds), copies the live state
 | Live save | The slot the game reads and writes | `save00/` |
 | Run | The in-progress game you resume with Continue, including which mods are enabled | `save00/` minus `stats/`: `world/`, `player.xml`, `world_state.xml`, `mod_config.xml`, ... |
 | Progress | Permanent progress: discovered and unlocked spells, perks, orbs, flags. Stored with every run, restored separately | `save00/persistent/` |
-| Entangled Worlds save | The proxy's multiplayer state plus the Noita run (no progress), as one unit | `save_state/` + run minus `persistent/` |
-| Stored save | A named run or Entangled Worlds save, kept by the app. Made by moving an entry from Recent | app data folder |
-| Recent | Automatic copies after Save & Quit and of states a load replaced, 32 per kind | app data folder |
+| EW state | The proxy's host world: seed, world chunks, entities, flags. Opaque to the app except the seed | proxy's `save_state/` |
+| EW entry | A run entry from an EW session. Has `save_state/` once the proxy has written one for it | entry folder |
+| Stored save | A named entry kept by the app. Made by moving an entry from Recent | app data folder |
+| Recent | Automatic copies after Save & Quit and of states a load replaced, 32 entries | app data folder |
 
 ### Actions
 
@@ -31,10 +32,9 @@ The app manages two kinds of save (run, Entangled Worlds), copies the live state
 | --- | --- | --- |
 | Save & Quit (in Noita) | The app copies the live state to Recent | Detected by `player.xml` changing; copied once Noita has exited |
 | Save | Move a Recent entry into Saves under a name you give | Allowed |
-| Load | Back up the live run + progress to Recent, then swap in the entry's run; the live `persistent/` stays | Disabled ("Close Noita to load") |
+| Load | Back up the live run + progress (+ `save_state/` if present) to Recent, then swap in the entry's run, plus its `save_state/` if it has one; the live `persistent/` stays | Disabled ("Close Noita to load"); also while the proxy runs |
 | Restore progress | Back up the same, then swap in only the entry's `persistent/`; the live run stays | Disabled |
-| Load Entangled Worlds | Like Load, for `save_state/` + run | Disabled while Noita or the proxy runs |
-| Launch | Start Noita, plain or through the Entangled Worlds proxy | Disabled |
+| Launch | Start Noita, or the Entangled Worlds proxy | Disabled |
 
 A load never touches the other half: loading a run keeps the live progress, and restoring progress keeps the live run. Entries made before progress was stored have no `persistent/` and can't restore it.
 
@@ -58,30 +58,80 @@ So a state copied mid-run could only ever resume from Noita's last autosave, thr
 - After a clean Save & Quit there is no marker, and an entry is an ordinary copy that loads without the popup.
 - The detail pane reads such an entry's binary `.autosave_*` files (`autosave.odin`) when they are newer than `player.xml`.
 
-Loading needs the game closed: the app writes `save00` only while `noita.exe` (and the proxy, for Entangled Worlds) isn't running, so there is no close or relaunch.
+Loading needs the game closed: the app writes `save00` (and `save_state/`) only while `noita.exe` and the proxy aren't running, so there is no close or relaunch.
 
 ### Recent ring buffer
 
 Recent gets a copy of the live state (run + progress) in two cases:
 
-- **After Save & Quit.** Noita writes `player.xml` only on Save & Quit. The app polls its modification time every 2 seconds and, once Noita has exited (Save & Quit closes the game; nothing is copied while it may still be writing), copies the live state (note "Save & Quit"). A change seen while a job runs stays pending. During an Entangled Worlds session the copy is `save_state/` + run.
+- **After Save & Quit.** Noita writes `player.xml` only on Save & Quit. The app polls its modification time every 2 seconds and, once Noita has exited (Save & Quit closes the game; nothing is copied while it may still be writing), copies the live state (note "Save & Quit"). A change seen while a job runs stays pending. If the session was EW, the entry is marked EW (see Entangled Worlds); `save_state/` is attached later.
 - **On every load**, the outgoing live state, with a note ("loaded from A, then played").
 
-- **On app start**, a clean Save & Quit run in `save00` (`player.xml` present, no crash-recovery marker) whose hash (run + progress) matches no Saves or Recent entry is copied, for runs only, not Entangled Worlds. If Noita is running at start the check waits until it has exited; the Save & Quit poll's baseline is set at start so the two can't both fire, and the hash check keeps it to one entry. Mid-run (crash) states are not copied.
+- **On app start**, a clean Save & Quit run in `save00` (`player.xml` present, no crash-recovery marker) whose hash (run + progress) matches no Saves or Recent entry is copied. It has no `save_state/`. If Noita is running at start the check waits until it has exited; the Save & Quit poll's baseline is set at start so the two can't both fire, and the hash check keeps it to one entry. Mid-run (crash) states are not copied.
 
-A copy is skipped when its content hash equals a stored save or the newest Recent entry (for example, you load run A and quit without playing). The hash covers run + progress, so a progress-only change still produces an entry. A load's own swap is not taken as a Save & Quit.
+A copy is skipped when its content hash equals a stored save or the newest Recent entry (for example, you load run A and quit without playing). The hash covers run + progress + `save_state/`, so a progress-only change still produces an entry. A load's own swap is not taken as a Save & Quit.
 
-Recent keeps the last 32 entries per kind (fixed, not a setting) and drops the oldest. Runs and Entangled Worlds saves have separate buffers so one can't push another out. Each entry records a timestamp and where it came from. The Save button moves an entry out of Recent into Saves, so it is no longer subject to the limit.
+Recent keeps the last 32 entries (fixed, not a setting) and drops the oldest. Each entry records a timestamp and where it came from. The Save button moves an entry out of Recent into Saves, so it is no longer subject to the limit.
 
 ### Launcher
 
 - **Play:** start Noita through Steam (`steam://rungameid/881100`), which applies the Steam launch options.
-- **Play with Entangled Worlds:** start the proxy executable set in settings, which then launches the game. There is no default path, so the button stays disabled until it is set.
+- **Play EW:** start the proxy executable set in settings. The proxy then launches the game (its Start game button) or the user starts Noita some other way; the mod connects either way. There is no default path, so the button stays disabled until it is set. How the proxy's launch command is set is an open decision (see Open decisions).
 - The app tracks whether the game is running by polling for the `noita.exe` process.
 
 ### Entangled Worlds
 
-An Entangled Worlds save is the proxy's `save_state/` folder together with the Noita run from `save00`, saved and loaded as one unit. In multiplayer only the host's world counts, so this matters mostly when you host.
+There is no separate EW save kind, tab or Recent buffer. Every Save & Quit goes into the one Recent list. An entry from an EW session is a normal run entry (run + `persistent/`) that may also carry `save_state/`. It shows an EW icon in the list row and in the detail pane. The icon is gray while the entry has no `save_state/`, and stays gray for client sessions (clients never write `save_state/`; accepted). In multiplayer only the host's world counts.
+
+To continue a world, the proxy shows Continue / New game when `run_info_v2.bit` exists. That choice is in the proxy window, not in Noita.
+
+#### Detecting an EW session
+
+While `noita.exe` runs, the 2 s poll looks for an established loopback TCP connection to a port the proxy process listens on. Seeing it once marks the session EW. It works however Noita was launched (Play EW, the proxy's Start game, Steam).
+
+| OS | How |
+| --- | --- |
+| Linux | `/proc/net/tcp` and `tcp6`, matched to the proxy's socket inodes from `/proc/<pid>/fd` |
+| Windows | `GetExtendedTcpTable` (owning PID) |
+
+The proxy's listening port is looked up, not hardcoded (default 127.0.0.1:21251; it can differ). Processes are matched by name, never by command line: the proxy's command line can contain `noita.exe`. Verified on Linux; Windows not yet.
+
+#### When the proxy writes `save_state/`
+
+Only when the host leaves the hosted game: Back out, or closing the proxy cleanly. Not on Noita's Save & Quit; the proxy stays in its lobby after Noita exits. Not on a crash or kill. Verified: Save & Quit at 18:36:40, proxy closed at 18:37:10, all four files written within 3 ms in the order `flags.bit`, `world_chunks.bit`, `des_entity_storage.bit`, `run_info_v2.bit`.
+
+| File | Contents |
+| --- | --- |
+| `run_info_v2.bit` | The seed |
+| `world_chunks.bit`, `des_entity_storage.bit`, `flags.bit` | World chunks, entities, flags |
+
+All are lz4 + bitcode, opaque except the seed. Only the host writes them. The proxy deletes the folder at startup if `run_info_v2.bit` is missing, and resets it on death, game over or New game.
+
+`run_info_v2.bit` is written last, so a change of its modification time is the trigger. The app then runs the usual before/after stability check with retries and copies the files to a staging folder on disk, `ew-pending/` in the app data folder. One staged state is kept; a newer write replaces it. Nothing is held in RAM; only the association is resolved later. The staged state and its link survive app restarts.
+
+#### Association by seed
+
+- **EW seed:** `run_info_v2.bit` is u32 LE uncompressed size, then one LZ4 block that is a single literal run (token high nibble = length, low nibble 0). Its payload is a bitcode header byte (`06` = 1 byte, `04` = 2, `02` = 4, `00` = 8) and then the u64 LE at that width. Anything that doesn't match counts as "no seed", and the state can't be associated. Sample: `09 00 00 00 | 90 | 00 87 47 af 3c c5 85 2b 2e` is 3326899831916414855.
+- **Noita seed:** the mod calls `SetWorldSeed(tonumber(seed))`, which under LuaJIT is the low 32 bits of the IEEE-754 bit pattern of `double(ew_seed) + 6755399441055744.0` (2^52 + 2^51), read as u32. An EW seed of 0 becomes 1. Verified: 3326899831916414855 gives 3802027940, the run's `world_seed`.
+- **Run seed:** `save00/stats/sessions/<session>_stats.xml` (`world_seed`); the session id is `session_stat_file` in `world_state.xml`. That file is written at Save & Quit (and death), not during the run. Stored entries don't keep `stats/`, so the seed is read when the entry is created and stored in the entry's `meta.json`.
+- **Rule:** seeds are not assumed unique. A staged state attaches to the most recent entry (Recent or Saves) from an EW session whose seed matches. On a new proxy write, existing entries are checked newest first. When a new EW entry is created at Save & Quit and a staged state with a matching seed is waiting, it is attached then (the proxy wrote during the run). A staged state that matches nothing stays staged until replaced: on death the proxy resets to a new seed, so its next write matches nothing and the earlier entry isn't polluted.
+- **Attaching:** write `save_state/` into the entry folder (atomic swap as elsewhere), update `meta.json` and the hash, turn the icon from gray to colored.
+
+#### Load
+
+Load swaps in the run, plus `save_state/` if the entry has one. It is allowed only while Noita and the proxy are both closed, for every entry: a running proxy would overwrite `save_state/` when it saves. The live `persistent/` stays, as for runs (Restore progress is separate). Loading an entry without `save_state/` backs up the live `save_state/`, then clears it, so the proxy doesn't offer Continue on a world that doesn't match the run.
+
+#### Launching the proxy
+
+- The proxy accepts `--launch-cmd '<cmd>'`, on the command line only (not in its UI or `proxy.ron`). It is shlex-split and replaces the proxy's own Noita command entirely: there is no `%command%` placeholder. With it the proxy no longer sets `STEAM_COMPAT_CLIENT_INSTALL_PATH` or `STEAM_COMPAT_DATA_PATH`; it still sets `NP_NOITA_ADDR`, `SteamAppId` and `SteamGameId`.
+- While the proxy runs, Steam considers Noita running (the proxy uses the Steam API as app 881100), so Steam can't launch Noita.
+- The proxy's default Linux launch hardcodes `SteamLinuxRuntime_sniper`, but current Proton Experimental needs Steam Linux Runtime 4.0 (`SteamLinuxRuntime_4`).
+- Steam stores per-game launch options in `<steam>/userdata/<id>/config/localconfig.vdf`, apps, 881100, `LaunchOptions`.
+- Working command from the test:
+
+```
+env STEAM_COMPAT_CLIENT_INSTALL_PATH=<steam> STEAM_COMPAT_DATA_PATH=<steam>/steamapps/compatdata/881100 <launch options before %command%> <steam>/steamapps/common/SteamLinuxRuntime_4/_v2-entry-point --verb=waitforexitandrun -- "<steam>/steamapps/common/Proton - Experimental/proton" waitforexitandrun <noita install>/noita.exe
+```
 
 ## Platforms and storage
 
@@ -100,11 +150,10 @@ Layout inside it:
 
 ```
 noita-multiverse/
-  runs/<name>/          stored runs, with persistent/ (progress)
-  ew/<name>/            stored Entangled Worlds saves: save_state/ + run/
-  recent/runs/          ring buffer, 32 entries each
-  recent/ew/
-  state.json            last loaded save per kind
+  runs/<name>/          stored entries: run, persistent/ (progress), optional save_state/
+  recent/               ring buffer, 32 entries, same layout
+  ew-pending/           staged proxy save_state/, one state, until it is attached
+  state.json            last loaded save
 ```
 
 The folder can be changed in settings, for example to keep saves in a synced or backed-up place.
@@ -117,24 +166,24 @@ The folder can be changed in settings, for example to keep saves in a synced or 
 | Live save | `<save root>/save00` | same |
 | Shared settings (not touched) | `<save root>/save_shared` | same |
 | Game install | `<steam library>/steamapps/common/Noita` | same pattern |
-| Entangled Worlds run state | `~/.local/share/entangledworlds/save_state` | probably `%APPDATA%\entangledworlds\data\save_state` (unverified) |
-| Entangled Worlds settings | `~/.config/entangledworlds/proxy.ron` | probably `%APPDATA%\entangledworlds\config` (unverified) |
-| Entangled Worlds proxy executable | Required setting, no default | Required setting, no default |
+| EW `save_state` | `~/.local/share/entangledworlds/save_state` (confirmed) | `%APPDATA%\quant\entangledworlds\data\save_state` (from the `directories` crate, `ProjectDirs("", "quant", "entangledworlds")`; unverified) |
+| EW settings | `~/.config/entangledworlds/proxy.ron` | `%APPDATA%\quant\entangledworlds\config\proxy.ron` (unverified) |
+| EW proxy executable | Required setting, no default | Required setting, no default |
 
 Notes:
 
 - Noita saves to `LocalLow`, not `%APPDATA%` (Roaming).
 - The Steam path is found from the default install (`~/.local/share/Steam`, `~/.steam/steam`, Flatpak `~/.var/app/com.valvesoftware.Steam/...`), or from the registry on Windows. Extra libraries come from `libraryfolders.vdf`. Every path can be overridden in settings.
-- The Entangled Worlds proxy has no installer or standard location; users unzip it anywhere. The app never searches for it (no PATH lookup, running processes or folder scans): the user types the path or picks it with Browse, and it is stored in `settings.json` on Apply. Its run state still goes to a fixed per-user folder, wherever the proxy itself is, so the app reads `save_state` from the standard path. The proxy falls back to storing next to its executable only when it can't find those folders, and accepts `--save-state-path`; a settings override covers both cases.
-- The Windows Entangled Worlds paths are inferred from the Linux ones and the proxy's use of standard project folders. Check them on a Windows machine.
+- The Entangled Worlds proxy has no installer or standard location; users unzip it anywhere. The app never searches for it (no PATH lookup, running processes or folder scans): the user types the path or picks it with Browse, and it is stored in `settings.json` on Apply. Its `save_state` goes to the fixed per-user folder above, except when a `proxy.ron` sits next to the proxy executable: then the proxy uses `<exe folder>/save_state`. It also accepts `--save-state-path`. The settings override covers these cases and wins.
+- The Windows EW paths come from the proxy's source and the `directories` crate, not from a Windows machine. Check them there.
 
 ## Constraints and safety
 
 The app never loses data without a warning. Every write to the live save happens with the game closed and after a backup to Recent.
 
 - **Game running:** loading is disabled (Load and Restore progress show "Close Noita to load"). The app detects the game by the `noita.exe` process name, which also covers Proton on Linux.
-- **Consistent copies:** the Save & Quit copy is taken after the game exited, and checks the files Noita resumes from (`player.xml`, `world_state.xml`, `world/.autosave*`, and `save_state/` for Entangled Worlds) before and after, retrying up to 3 times a few seconds apart.
-- **Proxy running:** loading an Entangled Worlds save is also disabled. The proxy writes `save_state/` and edits `save00/mod_config.xml` and `save00/persistent/flags/`.
+- **Consistent copies:** the Save & Quit copy is taken after the game exited, and checks the files Noita resumes from (`player.xml`, `world_state.xml`, `world/.autosave*`, and, for an EW entry, the staged `save_state/`) before and after, retrying up to 3 times a few seconds apart.
+- **Proxy running:** any load is also disabled. The proxy writes `save_state/` when the host leaves, and edits `save00/mod_config.xml` (it enables quant.ew) and `save_shared/config.xml`; it only reads `save00/persistent/flags/`. The EW mod inside Noita writes persistent flags through Noita's own `AddFlagPersistent`.
 - **Steam Cloud:** Steam syncs `save00`. After a swap, the next launch may show a sync conflict or pull the cloud copy over the swapped save. The app shows a one-time warning that recommends turning off Steam Cloud for Noita, or choosing the local copy when Steam asks.
 - **Proton uninstall wipe (Linux):** Steam deletes `compatdata/881100`, including all saves, when Noita is uninstalled. This happened on 2026-12-05. Stored saves live outside it, in the app data folder.
 - **Atomic swaps:** a load copies the source to a temporary folder next to `save00`, then renames it into place. A crash mid-copy leaves the old live save intact.
@@ -154,14 +203,15 @@ Rust with egui was tried first and dropped because builds took minutes. Also con
 
 Styled after Noita's own UI, with as little text as possible. Everything sits on a pixel grid (1 unit = 1 art pixel, drawn at an integer scale, no filtering, no rounded corners); spacing uses one scale (2/4/6/8/12): 2 between rows, 6 between panels and the window margin, 8 inside panels and between detail blocks, 12 in dialogs. Row and button heights follow the active font's line height.
 
-- **Look:** the palette and shapes come from the game's assets, read at runtime from the user's install (`data.wak` and `data/fonts/`); nothing of Nolla's is stored in the repo. Panels are the `9piece0` 9-slice (gray for the header and the panes, gold for dialogs), slots are drawn in code (see Detail pane), tooltips follow `info_box`, list rows follow the `save_slot` banners (flat `#212332`, 1px `#9d9ea4` hover outline, gold outline when selected), tabs and buttons are flat boxes in the tab colours, text is `font_pixel` tinted `#cccccc` (dim `#948064`, titles `#eda949`). Icons not in the game (clock, save, location, heart, more, pencil, check, arrows, orb) are drawn in code from small bitmaps.
+- **Look:** the palette and shapes come from the game's assets, read at runtime from the user's install (`data.wak` and `data/fonts/`); nothing of Nolla's is stored in the repo. Panels are the `9piece0` 9-slice (gray for the header and the panes, gold for dialogs), slots are drawn in code (see Detail pane), tooltips follow `info_box`, list rows follow the `save_slot` banners (flat `#212332`, 1px `#9d9ea4` hover outline, gold outline when selected), tabs and buttons are flat boxes in the tab colours, text is `font_pixel` tinted `#cccccc` (dim `#948064`, titles `#eda949`). Icons not in the game (clock, save, location, heart, more, pencil, check, arrows, orb, EW) are drawn in code from small bitmaps.
 - **Without the install** the same layout is drawn with flat rectangles in the same palette, the embedded Departure Mono font (SIL OFL, `assets/FONTS.txt`) and "?" where icons are missing.
-- **Header:** status squares (Noita, Proxy when configured) left, Play and Play EW right. Tabs: Runs, EW, Settings, and a filter box. One log line at the bottom (click it for the history).
-- **List:** sections Recent and Saves, in that order. A row is the name (Recent: the time) and a dim relative time. No badges: the section says what it is. Click selects, double-click or Enter loads (when Noita is closed), Up/Down move.
-- **Detail pane**, laid out like Noita's inventory: name left and clock + age right on one line (exact time and note in the tooltip); heart and HP, gold icon and gold (dimmed with a clock icon when they are as of the last Save & Quit, tooltip "as of HH:MM") left and location icon + biome right on one line (the biome drops to its own line if it doesn't fit); perks as a wrapping icon row with stack counts; loose spells and flasks/items in wrapping slot grids; last, each wand as its sprite plus a wrapping grid of slots aligned under the first slot (always-cast first, in highlighted slots) holding spell icons. No section titles. Hovering a wand shows an info box with the stat grid (icon, dim label, right-aligned value); spells, items and perks show their name and details. Run perks are the `PERK_PICKED_<id>` run flags of `world_state.xml` (counts from the `PERK_PICKED_<id>_PICKUP_COUNT` globals); the plain `PERK_<id>` flags only mean the perk was spawned (offered) in a holy mountain. Data comes from `player.xml` and the game's `data.wak` (`runinfo.odin`), and from the binary `.autosave_*` files when the save is newer than `player.xml` (`autosave.odin`, best effort). Small dim section labels head each group: Items, Wands, Perks, Spells (loose); perks use `perk_icon`, its 14x14 visible block (offset 1,1 in the 16x16 file, uniform across all perks) scaled to 16x16 units with nearest neighbour (non-integer, accepted), count bottom right, in the same 18 unit grid; spells and items are drawn as is (16x16); every icon in the pane sits in one slot style drawn in code: 18x18 units, 16x16 icon inside a 1 unit solid border `#794738` (`COL_SLOT_LINE`) around a `#3d302b` fill at alpha 218 (`COL_SLOT_FILL`), both sampled from `quick_inventory_box.png`, the four corner pixels of the border left out; hovering turns the border gold (`COL_GOLD_LINE`), and always-cast spells have a blue one (`#677c9c`, `COL_SLOT_CAST`) on a dark blue opaque fill (`#222933`, `COL_SLOT_CAST_FILL`), both sampled from `progress_menu/grid_box.png`. No item-type backgrounds and no slot art from `data.wak`; wand sprites are scaled to fit a fixed 30x14 unit area (1 unit padding, so 28x12 inside it) by their raw file size (aspect kept, nearest neighbour, non-integer allowed, centred), so the slot grid starts at the same x for every wand. A wand row is as tall as its slot rows (min 18). Below the run details, when the entry has `persistent/`, the progress sections in one list: Spells discovered (`flags/action_<id>`, "26/490"), Perks discovered (`flags/perk_picked_<id>`), Spells unlocked (gated by `spawn_requires_flag = "card_unlocked_*"` whose flag exists), and "Orbs N/?" (N = files in `orbs_new/`; the total isn't known). Nothing else from `persistent/` is shown; it is read on the same worker as the run details. Buttons: Load and Rename (stored) or Save (Recent) as an icon on the left; Restore progress and a more menu with Delete on the right. Load and Restore progress are disabled while Noita runs (tooltip "Close Noita to load"). Stored saves ask before deleting; Recent entries don't.
+- **Font setting:** Settings has a Font button that cycles through Noita (`font_pixel` from the install, the default when found), Departure Mono (pixel; default without an install) and IBM Plex Sans. It applies with Apply and is stored as `font` in `settings.json`; an unknown value falls back to the default. All fonts share Noita's 11-unit line, baseline and cap middle, so row heights and layout are identical. Sizes are matched to font_pixel (caps 6 units, x-height 5): Departure Mono is rasterized at its native em and each of its pixels drawn as a whole number of physical pixels (`floor(0.75 S + 0.5)`: 2 at scale 1.0, 2 at 1.5, 3 at 2.0; caps 8 / 5.3 / 6 units), so it is crisp at every scale; Plex Sans (bilinear, re-rasterized per scale) gets caps halfway between Noita's and Departure Mono's. Fonts and licences are listed in `assets/FONTS.txt`.
+- **Header:** status squares (Noita, Proxy when configured) left, Play and Play EW right (Play EW starts the proxy). Tabs: Runs, Settings, and a filter box. One log line at the bottom (click it for the history).
+- **List:** sections Recent and Saves, in that order. A row is the name (Recent: the time) and a dim relative time; an EW entry also has the EW icon (gray without `save_state/`). No other badges: the section says what it is. Click selects, double-click or Enter loads (when Noita is closed), Up/Down move.
+- **Detail pane**, laid out like Noita's inventory: name left and clock + age right on one line (exact time and note in the tooltip); heart and HP, gold icon and gold (dimmed with a clock icon when they are as of the last Save & Quit, tooltip "as of HH:MM") left and location icon + biome right on one line (the biome drops to its own line if it doesn't fit); perks as a wrapping icon row with stack counts; loose spells and flasks/items in wrapping slot grids; last, each wand as its sprite plus a wrapping grid of slots aligned under the first slot (always-cast first, in highlighted slots) holding spell icons. No section titles. Hovering a wand shows an info box with the stat grid (icon, dim label, right-aligned value); spells, items and perks show their name and details. Run perks are the `PERK_PICKED_<id>` run flags of `world_state.xml` (counts from the `PERK_PICKED_<id>_PICKUP_COUNT` globals); the plain `PERK_<id>` flags only mean the perk was spawned (offered) in a holy mountain. Data comes from `player.xml` and the game's `data.wak` (`runinfo.odin`), and from the binary `.autosave_*` files when the save is newer than `player.xml` (`autosave.odin`, best effort). Small dim section labels head each group: Items, Wands, Perks, Spells (loose); perks use `perk_icon`, its 14x14 visible block (offset 1,1 in the 16x16 file, uniform across all perks) scaled to 16x16 units with nearest neighbour (non-integer, accepted), count bottom right, in the same 18 unit grid; spells and items are drawn as is (16x16); every icon in the pane sits in one slot style drawn in code: 18x18 units, 16x16 icon inside a 1 unit solid border `#794738` (`COL_SLOT_LINE`) around a `#3d302b` fill at alpha 218 (`COL_SLOT_FILL`), both sampled from `quick_inventory_box.png`, the four corner pixels of the border left out; hovering turns the border gold (`COL_GOLD_LINE`), and always-cast spells have a blue one (`#677c9c`, `COL_SLOT_CAST`) on a dark blue opaque fill (`#222933`, `COL_SLOT_CAST_FILL`), both sampled from `progress_menu/grid_box.png`. No item-type backgrounds and no slot art from `data.wak`; wand sprites are scaled to fit a fixed 30x14 unit area (1 unit padding, so 28x12 inside it) by their raw file size (aspect kept, nearest neighbour, non-integer allowed, centred), so the slot grid starts at the same x for every wand. A wand row is as tall as its slot rows (min 18). Below the run details, when the entry has `persistent/`, the progress sections in one list: Spells discovered (`flags/action_<id>`, "26/490"), Perks discovered (`flags/perk_picked_<id>`), Spells unlocked (gated by `spawn_requires_flag = "card_unlocked_*"` whose flag exists), and "Orbs N/?" (N = files in `orbs_new/`; the total isn't known). Nothing else from `persistent/` is shown; it is read on the same worker as the run details. An EW entry shows the same EW icon next to the name (tooltip says whether it has `save_state/`). Buttons: Load and Rename (stored) or Save (Recent) as an icon on the left; Restore progress and a more menu with Delete on the right. Load and Restore progress are disabled while Noita runs (tooltip "Close Noita to load"). Stored saves ask before deleting; Recent entries don't.
 - **Dialogs:** Cancel is the default (Enter and Escape cancel; the rename and save dialogs take Enter). Load asks `Load "name"?` (`Restore progress of "name"?`) and, for mid-run entries, "On launch choose Restore" plus a "Reset holy mountains" checkbox (tooltip: "Restocks used ones"). Save from Recent opens a name dialog like Rename's and moves the entry into Saves. The Steam Cloud caution is a one-line notice after the first load, with "Don't show again".
 - Settings fields show the auto-detected value as their placeholder. "Noita" there overrides install detection.
-- **File picker:** our own, not the OS dialog (Linux dialogs depend on the desktop). Every path row in Settings has Browse. It opens the picker as a modal over the window: folder rows pick a folder (starting at the typed path, else the auto value), the EW proxy row picks a file named `noita_proxy*` (starting at the typed path, else home). A path field on top (always focused) and a list: typing a path goes into the folder it names and filters the list by the name typed after it (case-insensitive prefix; the first match is current); Tab completes; Up/Down/PageUp/PageDown move; Enter or double-click enters a folder or picks a file, and a name that doesn't exist takes the current row; Escape cancels. Up button, Hidden toggle (dot files; not on Windows), Cancel, Open. On Windows the parent of a drive root is the drive list. Only the rows in view are laid out. The picked path fills the field; Apply stores it.
+- **File picker:** our own, not the OS dialog (Linux dialogs depend on the desktop). Every path row in Settings has Browse. It opens the picker as a modal over the window: folder rows pick a folder (starting at the typed path, else the auto value), the EW proxy row picks any file (starting at the typed path, else home). A path field on top (always focused) and a list: typing a path goes into the folder it names and filters the list by the name typed after it (case-insensitive prefix; the first match is current); Tab completes; Up/Down/PageUp/PageDown move; Enter or double-click enters a folder or picks a file, and a name that doesn't exist takes the current row; Escape cancels. Up button, Hidden toggle (dot files; not on Windows), Cancel, Open. On Windows the parent of a drive root is the drive list. Only the rows in view are laid out. The picked path fills the field; Apply stores it.
 
 ## Open questions and next steps
 
@@ -178,10 +228,15 @@ Styled after Noita's own UI, with as little text as possible. Everything sits on
 
 - [ ] Whether swapping `persistent/` alone, under an unrelated run, loads cleanly (Restore progress)
 - [ ] What `save01` to `save06` are for: they hold only `steam_autocloud.vdf` now
-- [ ] Entangled Worlds with the real proxy, and its paths on Windows
+- [x] Entangled Worlds with the real proxy, Linux: save timing, seed conversion, connection detection
+- [ ] EW paths on Windows (`save_state`, `proxy.ron`)
+- [ ] The Windows connection check (`GetExtendedTcpTable`)
 - [ ] Whether Noita exits cleanly on a normal close request on Windows
+
+### Open decisions
+
+- **Play EW and `--launch-cmd`:** pass it from (A) a plain text setting the user types, or (B) a command the app builds from Steam's config (launch options, compat tool, runtime). Not decided.
 
 ### Out of scope for the prototype
 
 An installer. These come after the prototype shows what the workflow should be.
-- **Font setting:** Settings has a Font button that cycles through Noita (`font_pixel` from the install, the default when found), Departure Mono (pixel; default without an install) and IBM Plex Sans. It applies with Apply and is stored as `font` in `settings.json`; an unknown value falls back to the default. All fonts share Noita's 11-unit line, baseline and cap middle, so row heights and layout are identical. Sizes are matched to font_pixel (caps 6 units, x-height 5): Departure Mono is rasterized at its native em and each of its pixels drawn as a whole number of physical pixels (`floor(0.75 S + 0.5)`: 2 at scale 1.0, 2 at 1.5, 3 at 2.0; caps 8 / 5.3 / 6 units), so it is crisp at every scale; Plex Sans (bilinear, re-rasterized per scale) gets caps halfway between Noita's and Departure Mono's. Fonts and licences are listed in `assets/FONTS.txt`.
