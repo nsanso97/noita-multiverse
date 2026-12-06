@@ -5,8 +5,8 @@ import "core:mem/virtual"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import clay "../vendor/clay-odin"
-import mu "vendor:microui"
 import rl "vendor:raylib"
 
 // Test harness, compiled in only with -define:HARNESS=true. See harness.sh.
@@ -25,6 +25,17 @@ hname :: proc(name: string, r: Rect) {
 	when HARNESS {append(&hs.names, Shown{name, r, {}})}
 }
 
+// NMV_FIXED_NOW="YYYY-MM-DD HH:MM:SS" (local) freezes the clock of relative times, for screenshot diffs.
+harness_now :: proc() -> (t: time.Time, ok: bool) {
+	when HARNESS {
+		v, found := os.lookup_env("NMV_FIXED_NOW", context.temp_allocator)
+		if !found {return}
+		return parse_created(v)
+	} else {
+		return
+	}
+}
+
 when HARNESS {
 
 Step_Kind :: enum {
@@ -39,11 +50,21 @@ Step_Kind :: enum {
 	Scroll,
 }
 
+Hkey :: enum {
+	Shift,
+	Backspace,
+	Delete,
+	Left,
+	Right,
+	Home,
+	End,
+}
+
 Step :: struct {
 	kind: Step_Kind,
 	x, y: i32,
 	text: string,
-	key:  mu.Key,
+	key:  Hkey,
 	raw:  rl.KeyboardKey,
 }
 
@@ -74,6 +95,7 @@ hs: struct {
 	cur:        Step,
 	raw_key:    rl.KeyboardKey,
 	mx, my:     i32,
+	shift:      bool,
 }
 
 harness_init :: proc() {
@@ -133,41 +155,33 @@ harness_after_render :: proc() {
 	hs.shot = ""
 }
 
-harness_input :: proc(ctx: ^mu.Context) {
+harness_input :: proc() {
 	clear(&hs.names)
 	c := hs.cur
 	if c.kind == .Move {hs.mx, hs.my = c.x, c.y}
-	mu.input_mouse_move(ctx, hs.mx, hs.my)
 	gin.pointer = {hs.mx, hs.my}
+	gin.shift = hs.shift
 	#partial switch c.kind {
-	case .Down:
-		mu.input_mouse_down(ctx, hs.mx, hs.my, .LEFT)
-		gin.down, gin.pressed = true, true
-	case .Up:
-		mu.input_mouse_up(ctx, hs.mx, hs.my, .LEFT)
-		gin.down, gin.released = false, true
-	case .Text:
-		mu.input_text(ctx, c.text)
-		gin_text(c.text)
+	case .Down: gin.down, gin.pressed = true, true
+	case .Up: gin.down, gin.released = false, true
+	case .Text: gin_text(c.text)
 	case .Key_Down:
-		mu.input_key_down(ctx, c.key)
-		#partial switch c.key {
-		case .BACKSPACE: gin.keys += {.Backspace}
-		case .DELETE: gin.keys += {.Delete}
-		case .LEFT: gin.keys += {.Left}
-		case .RIGHT: gin.keys += {.Right}
-		case .HOME: gin.keys += {.Home}
-		case .END: gin.keys += {.End}
+		switch c.key {
+		case .Shift: hs.shift, gin.shift = true, true
+		case .Backspace: gin.keys += {.Backspace}
+		case .Delete: gin.keys += {.Delete}
+		case .Left: gin.keys += {.Left}
+		case .Right: gin.keys += {.Right}
+		case .Home: gin.keys += {.Home}
+		case .End: gin.keys += {.End}
 		}
-	case .Key_Up: mu.input_key_up(ctx, c.key)
+	case .Key_Up: if c.key == .Shift {hs.shift = false}
 	case .Raw_Key:
 		#partial switch c.raw {
 		case .ENTER: gin.keys += {.Enter}
 		case .ESCAPE: gin.keys += {.Escape}
 		}
-	case .Scroll:
-		mu.input_scroll(ctx, 0, c.y)
-		gin.wheel = f32(c.y) / -12
+	case .Scroll: gin.wheel = f32(c.y) / -12
 	}
 }
 
@@ -179,6 +193,7 @@ harness_begin_ids :: proc() {
 harness_note_id :: proc(e: clay.ElementId) {
 	if e.stringId.length > 0 {
 		s := string(([^]u8)(e.stringId.chars)[:e.stringId.length])
+		for o in hs.ids {if o == s {return}} // indexed ids share the name
 		append(&hs.ids, strings.clone(s, virtual.arena_allocator(&hs.ids_arena)))
 	}
 }
@@ -242,16 +257,12 @@ cut :: proc(s: string) -> (head, rest: string) {
 @(private = "file")
 find_text :: proc(text: string, nth: int) -> (Shown, bool) {
 	n := 0
-	for t in hs.texts {
-		if t.text == text {
-			n += 1
-			if n == nth {return t, true}
-		}
-	}
-	for t in hs.names {
-		if t.text == text {
-			n += 1
-			if n == nth {return t, true}
+	for list in ([2]^[dynamic]Shown{&hs.names, &hs.texts}) { // icon names first: a tooltip repeats them
+		for t in list {
+			if t.text == text {
+				n += 1
+				if n == nth {return t, true}
+			}
 		}
 	}
 	return {}, false
@@ -260,22 +271,21 @@ find_text :: proc(text: string, nth: int) -> (Shown, bool) {
 @(private = "file")
 click_at :: proc(x, y: i32) {
 	step({kind = .Move, x = x, y = y})
-	step({kind = .Idle}) // microui needs a hover frame before the press
+	step({kind = .Idle}) // Clay's pointer test lags a frame
 	step({kind = .Down})
 	step({kind = .Up})
 	step({kind = .Idle})
 }
 
 @(private = "file")
-key_by_name :: proc(name: string) -> (mu.Key, bool) {
+key_by_name :: proc(name: string) -> (Hkey, bool) {
 	switch name {
-	case "backspace": return .BACKSPACE, true
-	case "delete": return .DELETE, true
-	case "enter": return .RETURN, true
-	case "left": return .LEFT, true
-	case "right": return .RIGHT, true
-	case "home": return .HOME, true
-	case "end": return .END, true
+	case "backspace": return .Backspace, true
+	case "delete": return .Delete, true
+	case "left": return .Left, true
+	case "right": return .Right, true
+	case "home": return .Home, true
+	case "end": return .End, true
 	}
 	return {}, false
 }
@@ -287,7 +297,7 @@ to_int :: proc(s: string) -> int {
 }
 
 // Commands:
-//   click TEXT (drawn text, an icon button name: Rename Pin Unpin More, or #ELEMENT_ID of a Clay element, listed by dump) | dblclick TEXT | shiftclick TEXT (edits number fields) | clicknth N TEXT | clickoff DX DY TEXT | clickat X Y   (microui units) | hover TEXT | hoverat X Y
+//   click TEXT (drawn text, an icon button name: Rename Pin Unpin More, or #ELEMENT_ID of a Clay element, listed by dump) | dblclick TEXT | shiftclick TEXT (edits number fields) | clicknth N TEXT | clickoff DX DY TEXT | clickat X Y   (units) | drag X Y X2 Y2 | hover TEXT | hoverat X Y
 //   type TEXT | key NAME [COUNT] (up down backspace delete enter escape left right home end) | scroll DY
 //   wait SECS | idle [TIMEOUT]   (until no background job) | dump | shot FILE.png | quit
 @(private = "file")
@@ -318,14 +328,14 @@ exec :: proc(app: ^App, line: string) -> bool {
 			out(fmt.tprintf("error: no text %q (#%d) on screen", text, nth))
 			return false
 		}
-		if cmd == "shiftclick" {step({kind = .Key_Down, key = .SHIFT})}
+		if cmd == "shiftclick" {step({kind = .Key_Down, key = .Shift})}
 		click_at(t.rect.x + t.rect.w / 2 + i32(dx), t.rect.y + t.rect.h / 2 + i32(dy))
 		if cmd == "dblclick" {
 			step({kind = .Down})
 			step({kind = .Up})
 			step({kind = .Idle})
 		}
-		if cmd == "shiftclick" {step({kind = .Key_Up, key = .SHIFT})}
+		if cmd == "shiftclick" {step({kind = .Key_Up, key = .Shift})}
 		out(fmt.tprintf("%s: %q", cmd, text))
 	case "hover", "hoverat":
 		x, y: i32
@@ -348,6 +358,18 @@ exec :: proc(app: ^App, line: string) -> bool {
 		a, b := cut(rest)
 		click_at(i32(to_int(a)), i32(to_int(b)))
 		out(fmt.tprintf("clickat: %s", rest))
+	case "drag": // drag X Y X2 Y2: press at X Y, move to X2 Y2, release
+		a, r := cut(rest)
+		b, r2 := cut(r)
+		c, d := cut(r2)
+		step({kind = .Move, x = i32(to_int(a)), y = i32(to_int(b))})
+		step({kind = .Idle})
+		step({kind = .Down})
+		step({kind = .Move, x = i32(to_int(c)), y = i32(to_int(d))})
+		step({kind = .Idle})
+		step({kind = .Up})
+		step({kind = .Idle})
+		out(fmt.tprintf("drag: %s", rest))
 	case "type":
 		step({kind = .Text, text = strings.clone(rest, ba)})
 		step({kind = .Idle})
@@ -363,7 +385,6 @@ exec :: proc(app: ^App, line: string) -> bool {
 				step({kind = .Raw_Key, raw = name == "up" ? .UP : .DOWN})
 			case "enter":
 				step({kind = .Raw_Key, raw = .ENTER})
-				fallthrough
 			case:
 				k, ok := key_by_name(name)
 				if !ok {

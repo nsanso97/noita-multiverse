@@ -1,8 +1,11 @@
 package main
 
+import "core:fmt"
+import "core:math"
+import "core:strconv"
 import "core:unicode/utf8"
 
-// Clay widgets: button, check box, text field. Looks match the old microui ones.
+// Clay widgets: button, check box, text field. Looks follow Noita's UI.
 
 // ---- text field editing (pure) ----
 
@@ -139,4 +142,129 @@ text_field :: proc(name: string, f: ^Field, hint: string, focus := false) {
 		}
 		if f.len == 0 && !focused {label(fit(hint, (found ? r.w : 1000) - 2 * INPUT_PAD), COL_DISABLED)}
 	}
+}
+
+// Square icon button; `name` is its id, its harness name and its tooltip.
+icon_el :: proc(name: string, b: Bmp, style := Btn.Normal, enabled := true, on := false) -> bool {
+	e := eid(name)
+	it := interact(e, enabled)
+	fill, line, tc := btn_style(style, it.hot, it.held, enabled)
+	if on && enabled {line, tc = COL_GOLD_LINE, COL_GOLD}
+	if box(e, {w = sz_fixed(BTN_H), h = sz_fixed(BTN_H), ax = .Center, ay = .Center, paint = {kind = .Boxed, shape = .Box, c0 = fill, c1 = line}}) {
+		bmp_el(b, tc)
+	}
+	when HARNESS {if r, ok := element_rect(e); ok {hname(name, r)}}
+	if hover_el(e) {tip_begin(); tip_text(name)}
+	return it.clicked
+}
+
+// Drag-number field (`step` per unit dragged); shift+click edits it as text (Enter or click away commits).
+num_edit: u32
+
+number_field :: proc(name: string, v: ^f32, w: i32, step: f32, edit: ^Field) {
+	e := eid(name)
+	if box(ID_ANON, {w = sz_fixed(w), h = sz_fixed(BTN_H)}) {
+		if num_edit == e.id {
+			text_field(name, edit, "")
+			enter := .Enter in gin.keys
+			if enter || gui.focus != e.id {
+				if f, ok := strconv.parse_f32(field_str(edit)); ok {v^ = f}
+				num_edit = 0
+				if enter {gui.focus = 0}
+			}
+			return
+		}
+		it := interact(e)
+		if it.pressed && gin.shift {
+			field_set(edit, fmt.tprintf("%.2f", v^))
+			num_edit, gui.focus = e.id, e.id
+		} else if it.held && !gin.shift {
+			v^ += f32(gin.pointer.x - gin.prev.x) * step
+		}
+		line := it.hot ? COL_GRAY_HOT : COL_GRAY_LINE
+		if box(e, {w = sz_grow(), h = sz_fixed(BTN_H), ax = .Center, ay = .Center, paint = {kind = .Boxed, shape = .Box, c0 = {0, 0, 0, 153}, c1 = line}}) {
+			label(fmt.tprintf("%.2f", v^), COL_TEXT)
+		}
+	}
+}
+
+// ---- scrolling ----
+
+// Offsets (units) of the scroll views, kept while they're not shown.
+Scroll :: struct {
+	id:     u32,
+	y:      i32,
+	bottom: bool, // go to the end once the content is known
+}
+
+scrolls: [16]Scroll
+
+SB_W :: 4 // scrollbar width
+SB_MIN :: 8 // shortest thumb
+
+scroll_state :: proc(e: Id) -> ^Scroll {
+	for &s in scrolls {if s.id == e.id {return &s}}
+	for &s in scrolls {if s.id == 0 {s.id = e.id; return &s}}
+	return &scrolls[0]
+}
+
+// Content (eid(name, 1)) is taller than the view (eid(name)), from the last layout.
+scroll_extent :: proc(name: string) -> (view, content: i32, found: bool) {
+	v, vok := element_rect(eid(name))
+	c, cok := element_rect(eid(name, 1))
+	return v.h, c.h, vok && cok && v.h > 0
+}
+
+scroll_bottom :: proc(name: string) {scroll_state(eid(name)).bottom = true}
+
+// Keeps `r` (a row's last-frame rect) inside the view.
+scroll_reveal :: proc(name: string, r: Rect) {
+	v, ok := element_rect(eid(name))
+	if !ok {return}
+	s := scroll_state(eid(name))
+	if r.y < v.y {s.y -= v.y - r.y} else if r.y + r.h > v.y + v.h {s.y += r.y + r.h - v.y - v.h}
+}
+
+// Clipped column (`content` is its box) with wheel scrolling and a 4 unit bar to its right once
+// the content overflows. `bar_gap` extra right padding while the bar shows. Use: `if scroll_view(...) { rows }`.
+@(deferred_in = scroll_end)
+scroll_view :: proc(name: string, content: Box, bar_gap: u16 = 0) -> bool {
+	e := eid(name)
+	s := scroll_state(e)
+	view, cont, found := scroll_extent(name)
+	maxy := max(cont - view, 0)
+	bar := found && cont > view
+	if found {
+		if gin.wheel != 0 && hover_el(e) {s.y -= i32(math.round(gin.wheel * 12))}
+		bid := eid(name, 2)
+		if it := interact(bid, bar); it.held && view > 0 {s.y += (gin.pointer.y - gin.prev.y) * cont / view}
+		if s.bottom {s.y, s.bottom = maxy, false}
+		s.y = clamp(s.y, 0, maxy)
+	}
+	box_open(ID_ANON, {w = sz_grow(), h = sz_grow()})
+	box_open(e, {w = sz_grow(), h = sz_grow(), clip_x = true, clip_y = true, child_offset = {0, f32(-s.y)}})
+	c := content
+	if bar {c.pad.r += bar_gap}
+	c.dir = .Column
+	box_open(eid(name, 1), c)
+	return true
+}
+
+scroll_end :: proc(name: string, _: Box, _: u16) {
+	box_close() // content
+	box_close() // view
+	view, cont, found := scroll_extent(name)
+	if found && cont > view {
+		s := scroll_state(eid(name))
+		maxy := cont - view
+		th := max(i32(SB_MIN), view * view / cont)
+		ty := s.y * (view - th) / maxy
+		if box(eid(name, 2), {w = sz_fixed(SB_W), h = sz_grow(), bg = {0, 0, 0, 120}}) {
+			if box(ID_ANON, {w = sz_grow(), h = sz_grow(), dir = .Column}) {
+				if box(ID_ANON, {w = sz_grow(), h = sz_fixed(ty)}) {}
+				if box(ID_ANON, {w = sz_grow(), h = sz_fixed(th), bg = COL_SCROLL}) {}
+			}
+		}
+	}
+	box_close() // outer
 }

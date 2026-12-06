@@ -6,7 +6,6 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import mu "vendor:microui"
 import rl "vendor:raylib"
 
 SLOT :: 18 // slot body; the sprite adds a 1px ring
@@ -91,53 +90,23 @@ spell_bg :: proc(app: ^App, sp: Spell_Info) -> string {
 	return ""
 }
 
-hot_slot: struct {
-	on:   bool,
-	r:    Rect,
-	icon: string,
-}
-
 // A slot box with an icon; `empty` leaves just the box. Returns whether the cursor is over it.
-// The hover frame bleeds into neighbours, so it is drawn last by hot_slot_draw.
-slot :: proc(ctx: ^mu.Context, r: Rect, icon: string, bg := "", gold := false, empty := false) -> bool {
-	shape(ctx, gold ? .Slot_Gold : .Slot, r)
-	if empty {return false}
-	if bg != "" {sprite(ctx, bg, r.x - 1, r.y - 1)}
-	if !sprite(ctx, icon, r.x + 1, r.y + 1) {
-		bmp(ctx, .Dots, {r.x, r.y, r.w, r.h}, COL_DIM)
+slot_el :: proc(id: string, icon: string, bg := "", gold := false, empty := false) -> bool {
+	e := eid(id)
+	if empty {
+		if box(e, {w = sz_fixed(SLOT), h = sz_fixed(SLOT), paint = {kind = .Shape, shape = .Slot, c0 = COL_WHITE}}) {}
+		return false
 	}
-	hover := hover_in(ctx, r)
-	if hover {hot_slot = {true, r, icon}}
-	return hover
+	hot := hover_el(e)
+	bi := bg != "" ? sprite_idx(bg) : -1
+	if box(e, {w = sz_fixed(SLOT), h = sz_fixed(SLOT), paint = {kind = .Slot, gold = gold, bg = bi, sprite = sprite_idx(icon), hot = hot}}) {}
+	return hot
 }
 
-hot_slot_draw :: proc(ctx: ^mu.Context) {
-	if !hot_slot.on {return}
-	r := hot_slot.r
-	shape(ctx, .Slot_Hover, r)
-	if !sprite(ctx, hot_slot.icon, r.x + 1, r.y + 1) {bmp(ctx, .Dots, r, COL_TEXT)}
-	hot_slot = {}
-}
+// Rows of a wrapped grid of `n` cells; `off` indents every row (the wand's column).
+grid_per :: proc(w: i32, off: i32 = 0) -> i32 {return max((w - off + SP2) / PITCH, 1)}
 
-Grid :: struct {
-	origin: Rect,
-	per:    i32,
-}
-
-// Reserve a wrapped grid of n slots (x offset `off` on the first column).
-grid_begin :: proc(ctx: ^mu.Context, n: int, w: i32, off: i32 = 0) -> Grid {
-	per := max((w - off + SP2) / PITCH, 1)
-	rows := (i32(n) + per - 1) / per
-	mu.layout_row(ctx, {w}, max(rows, 1) * PITCH - SP2)
-	g := Grid{rect_of(mu.layout_next(ctx)), per}
-	g.origin.x += off
-	return g
-}
-
-grid_cell :: proc(g: Grid, i: int) -> Rect {
-	c, r := i32(i) % g.per, i32(i) / g.per
-	return {g.origin.x + c * PITCH, g.origin.y + r * PITCH, SLOT, SLOT}
-}
+grid_rows :: proc(n: int, per: i32) -> int {return max((n + int(per) - 1) / int(per), 1)}
 
 spell_tip :: proc(app: ^App, sp: Spell_Info) {
 	tip_begin()
@@ -188,142 +157,195 @@ item_tip :: proc(it: Item_Info) {
 	}
 }
 
-draw_run_details :: proc(ctx: ^mu.Context, app: ^App, e: ^Entry, w: i32) {
+// One cell of a wand's grid: always-cast spells first, then its slots.
+wand_cell :: proc(app: ^App, wd: ^Wand_Info, ac: []Spell_Info, wi, i: int) {
+	id := fmt.tprintf("wand.%d.%d", wi, i)
+	if i < len(ac) {
+		if slot_el(id, ac[i].icon, spell_bg(app, ac[i]), gold = true) {spell_tip(app, ac[i])}
+		return
+	}
+	for sp in wd.spells {
+		if !sp.always_cast && sp.slot == i - len(ac) {
+			if slot_el(id, sp.icon, spell_bg(app, sp)) {spell_tip(app, sp)}
+			return
+		}
+	}
+	slot_el(id, "", empty = true)
+}
+
+draw_run_details :: proc(app: ^App, e: ^Entry, w: i32) {
 	d := detail_for(app, e)
 	if !sync.atomic_load(&d.done) {
-		r := next_row(ctx, TXT_H)
-		draw_mid(ctx, "...", r.x, r, COL_DIM)
+		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(TXT_H), ay = .Center}) {label("...", COL_DIM)}
 		return
 	}
 	if !d.ok {
-		r := next_row(ctx, TXT_H)
-		draw_mid(ctx, "No run data", r.x, r, COL_DIM)
+		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(TXT_H), ay = .Center}) {label("No run data", COL_DIM)}
 		return
 	}
 	ri := &d.info
-	defer hot_slot_draw(ctx)
 	stale := ri.stale && ri.player_time != {}
 
 	// hp, gold (dimmed with a clock when as of the last Save & Quit), skull; area right-aligned on the same row
-	r := next_row(ctx, TXT_H)
 	tc := stale ? COL_DIM : COL_TEXT
-	x := r.x
-	bmp(ctx, .Heart, {x, r.y, 7, r.h}, stale ? alpha(COL_HEART, 130) : COL_HEART)
 	hp := fmt.tprintf("%.0f/%.0f", ri.hp, ri.max_hp)
-	draw_mid(ctx, hp, x + 12, r, tc)
-	x += 12 + tw(hp) + SP5
-	gc := stale ? alpha(COL_MONEY, 130) : COL_MONEY
-	if !sprite(ctx, "data/ui_gfx/hud/money.png", x, r.y + 2, gc) {bmp(ctx, .Gold, {x, r.y, 5, r.h}, gc)}
 	gs := thousands(ri.gold)
-	draw_mid(ctx, gs, x + 13, r, tc)
-	x += 13 + tw(gs)
-	if stale {
-		x += SP4
-		bmp(ctx, .Clock, {x, r.y, 7, r.h}, COL_DIM)
-		if hover_in(ctx, {r.x, r.y, x + 7 - r.x, r.h}) {
+	gc := stale ? alpha(COL_MONEY, 130) : COL_MONEY
+	lw := 12 + tw(hp) + SP5 + 13 + tw(gs) // left group
+	if stale {lw += SP4 + 7}
+	if ri.dead {lw += SP4 + 16}
+	area := strings.trim_prefix(ri.area, "Last seen: ")
+	if area == "" {area = "?"}
+	aw := 5 + SP3 + tw(area)
+	same_row := lw + SP4 + aw <= w // else the area goes on its own row below
+	area_el :: proc(area: string, fit_w: i32) {
+		if box(ID_ANON, {h = sz_fixed(TXT_H), ay = .Center}) {
+			bmp_el(.Loc, COL_GOLD, 5, TXT_H)
+			spacer(SP3, 1)
+			label(fit(area, fit_w), COL_TEXT)
+		}
+	}
+	if box(ID_ANON, {w = sz_grow(), h = sz_fixed(TXT_H), ay = .Center}) {
+		vit := eid("det.vitals")
+		if box(vit, {h = sz_fixed(TXT_H), ay = .Center}) {
+			bmp_el(.Heart, stale ? alpha(COL_HEART, 130) : COL_HEART, 7, TXT_H)
+			spacer(5, 1)
+			label(hp, tc)
+			spacer(SP5, 1)
+			if i := sprite_idx("data/ui_gfx/hud/money.png"); i >= 0 {
+				if box(ID_ANON, {w = sz_fixed(13), h = sz_fixed(TXT_H), pad = {0, 0, 2, 0}}) {sprite_el("data/ui_gfx/hud/money.png", gc)}
+			} else {
+				bmp_el(.Gold, gc, 5, TXT_H)
+				spacer(8, 1)
+			}
+			label(gs, tc)
+			if stale {
+				spacer(SP4, 1)
+				bmp_el(.Clock, COL_DIM, 7, TXT_H)
+			}
+		}
+		if stale && hover_el(vit) {
 			t := time.time_add(ri.player_time, local_offset)
 			h, m, _ := time.clock(t)
 			tip_begin()
 			tip_text(fmt.tprintf("as of %02d:%02d", h, m), COL_DIM)
 		}
-		x += 7
-	}
-	if ri.dead {
-		sr := Rect{x + SP4, r.y - 2, 16, 16}
-		if !sprite(ctx, ICONS + "icon_danger.png", sr.x, sr.y) {bmp(ctx, .Skull, sr, COL_RED)}
-		if hover_in(ctx, sr) {
-			tip_begin()
-			tip_text(ri.killed_by != "" ? fmt.tprintf("Killed by %s", ri.killed_by) : "Dead", COL_RED)
+		if ri.dead {
+			spacer(SP4, 1)
+			// 16x16 sprite 2 above the row's top (centred 18 high box)
+			if box(ID_ANON, {w = sz_fixed(16), h = sz_fixed(18)}) {
+				sk := eid("det.skull")
+				if box(sk, {w = sz_fixed(16), h = sz_fixed(16)}) {
+					if !sprite_el(ICONS + "icon_danger.png") {bmp_el(.Skull, COL_RED, 16, 16)}
+				}
+				if hover_el(sk) {
+					tip_begin()
+					tip_text(ri.killed_by != "" ? fmt.tprintf("Killed by %s", ri.killed_by) : "Dead", COL_RED)
+				}
+			}
 		}
-		x = sr.x + 16
+		if same_row {
+			spacer(0, 1)
+			area_el(area, aw)
+		}
 	}
-	area := strings.trim_prefix(ri.area, "Last seen: ")
-	if area == "" {area = "?"}
-	// Same row if it fits beside the left group, else its own row below.
-	ar := r
-	aw := 5 + SP3 + tw(area)
-	if x + SP4 + aw <= r.x + w {
-		ar.x = r.x + w - aw
-	} else {
-		gap(ctx, SP1)
-		ar = next_row(ctx, TXT_H)
+	if !same_row {
+		spacer(1, SP1)
+		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(TXT_H), ay = .Center}) {area_el(area, w - 5 - SP3)}
 	}
-	bmp(ctx, .Loc, {ar.x, ar.y, 5, ar.h}, COL_GOLD)
-	draw_mid(ctx, fit(area, r.x + w - ar.x - 5 - SP3), ar.x + 5 + SP3, ar, COL_TEXT)
 
 	// perks
 	if len(ri.perks) > 0 {
-		gap(ctx, SP4)
+		spacer(1, SP4)
 		per := max((w + SP2) / PERK_P, 1)
-		rows := (i32(len(ri.perks)) + i32(per) - 1) / i32(per)
-		pr := next_row(ctx, rows * PERK_P - SP2)
-		for p, i in ri.perks {
-			c, rw := i32(i) % per, i32(i) / per
-			cell := Rect{pr.x + c * PERK_P, pr.y + rw * PERK_P, 16, 16}
-			if !sprite(ctx, p.icon, cell.x, cell.y) {bmp(ctx, .Dots, cell, COL_DIM)}
-			if p.count > 1 {
-				s := fmt.tprintf("%d", p.count)
-				draw_str(ctx, s, cell.x + 16 - text_w(.Num, s), noita_fonts ? cell.y + 10 : cell.y + 17 - LINE_H, COL_WHITE, .Num)
-			}
-			if hover_in(ctx, cell) {
-				outline(ctx, {cell.x - 1, cell.y - 1, 18, 18}, COL_GOLD_LINE)
-				tip_begin()
-				tip_title(p.count > 1 ? fmt.tprintf("%s x%d", p.name, p.count) : p.name, p.icon)
+		rows := (i32(len(ri.perks)) + per - 1) / per
+		if box(ID_ANON, {dir = .Column, gap = SP2}) {
+			for r in 0 ..< rows {
+				if box(ID_ANON, {h = sz_fixed(16), gap = SP2}) {
+					for c in 0 ..< per {
+						i := int(r * per + c)
+						if i >= len(ri.perks) {break}
+						p := ri.perks[i]
+						id := eid(fmt.tprintf("perk.%d", i))
+						hot := hover_el(id)
+						cnt := p.count > 1 ? fmt.tprintf("%d", p.count) : ""
+						if box(id, {w = sz_fixed(16), h = sz_fixed(16), paint = {kind = .Perk, sprite = sprite_idx(p.icon), text = cnt, hot = hot}}) {}
+						if hot {
+							tip_begin()
+							tip_title(p.count > 1 ? fmt.tprintf("%s x%d", p.name, p.count) : p.name, p.icon)
+						}
+					}
+				}
 			}
 		}
 	}
-	// loose spells
+	// loose spells, then flasks and items
 	if len(ri.spells) > 0 {
-		gap(ctx, SP4)
-		g := grid_begin(ctx, len(ri.spells), w)
-		for sp, i in ri.spells {
-			if slot(ctx, grid_cell(g, i), sp.icon, spell_bg(app, sp)) {spell_tip(app, sp)}
+		spacer(1, SP4)
+		per := grid_per(w)
+		if box(ID_ANON, {dir = .Column, gap = SP2}) {
+			for r in 0 ..< grid_rows(len(ri.spells), per) {
+				if box(ID_ANON, {h = sz_fixed(SLOT), gap = SP2}) {
+					for c in 0 ..< per {
+						i := int(i32(r) * per + c)
+						if i >= len(ri.spells) {break}
+						sp := ri.spells[i]
+						if slot_el(fmt.tprintf("spell.%d", i), sp.icon, spell_bg(app, sp)) {spell_tip(app, sp)}
+					}
+				}
+			}
 		}
 	}
-	// flasks and items
 	if len(ri.items) > 0 {
-		gap(ctx, SP4)
-		g := grid_begin(ctx, len(ri.items), w)
-		for it, i in ri.items {
-			if slot(ctx, grid_cell(g, i), it.icon) {item_tip(it)}
+		spacer(1, SP4)
+		per := grid_per(w)
+		if box(ID_ANON, {dir = .Column, gap = SP2}) {
+			for r in 0 ..< grid_rows(len(ri.items), per) {
+				if box(ID_ANON, {h = sz_fixed(SLOT), gap = SP2}) {
+					for c in 0 ..< per {
+						i := int(i32(r) * per + c)
+						if i >= len(ri.items) {break}
+						if slot_el(fmt.tprintf("item.%d", i), ri.items[i].icon) {item_tip(ri.items[i])}
+					}
+				}
+			}
 		}
 	}
-	// wands: sprite, then slots
-	for &wd in ri.wands {
-		gap(ctx, SP4)
+	// wands: sprite, then slots wrapping under the first slot
+	for &wd, wi in ri.wands {
+		spacer(1, SP4)
 		ac := make([dynamic]Spell_Info, context.temp_allocator)
 		nslots := max(wd.capacity, 1)
 		for sp in wd.spells {
 			if sp.always_cast {append(&ac, sp)} else {nslots = max(nslots, sp.slot + 1)}
 		}
 		n := len(ac) + nslots
-		g := grid_begin(ctx, n, w, WAND_W + SP3)
-		// wand sprite, hover shows its tooltip
-		wr := Rect{g.origin.x - WAND_W - SP3, g.origin.y, WAND_W, SLOT}
-		if i := sprite_idx(wd.icon); i >= 0 {
-			sw, sh := sprite_size(i)
-			sprite(ctx, wd.icon, wr.x, wr.y + (SLOT - sh) / 2)
-		} else {
-			bmp(ctx, .Dots, wr, COL_DIM)
-		}
-		hover_any := hover_in(ctx, wr)
-		for sp, i in ac {
-			if slot(ctx, grid_cell(g, i), sp.icon, spell_bg(app, sp), gold = true) {spell_tip(app, sp)}
-		}
-		for i in 0 ..< nslots {
-			cell := grid_cell(g, len(ac) + i)
-			found := false
-			for sp in wd.spells {
-				if !sp.always_cast && sp.slot == i {
-					if slot(ctx, cell, sp.icon, spell_bg(app, sp)) {spell_tip(app, sp)}
-					found = true
-					break
+		off := i32(WAND_W + SP3)
+		per := grid_per(w, off)
+		hover_any := false
+		if box(ID_ANON, {dir = .Column, gap = SP2}) {
+			for r in 0 ..< grid_rows(n, per) {
+				if box(ID_ANON, {h = sz_fixed(SLOT), gap = SP2}) {
+					if r == 0 {
+						wr := eid(fmt.tprintf("wand.%d", wi))
+						if box(ID_ANON, {w = sz_fixed(off - SP2), h = sz_fixed(SLOT)}) { // the gap adds SP2
+							if box(wr, {w = sz_fixed(WAND_W), h = sz_fixed(SLOT), ay = .Center}) {
+								if !sprite_el(wd.icon) {bmp_el(.Dots, COL_DIM, WAND_W, SLOT)}
+							}
+						}
+						hover_any = hover_el(wr)
+					} else {
+						spacer(off - SP2, 1)
+					}
+					for c in 0 ..< per {
+						i := int(i32(r) * per + c)
+						if i >= n {break}
+						wand_cell(app, &wd, ac[:], wi, i)
+					}
 				}
 			}
-			if !found {slot(ctx, cell, "", empty = true)}
 		}
 		if hover_any {wand_tip(wd)}
 	}
-
-	gap(ctx, 2)
+	spacer(1, 2)
 }

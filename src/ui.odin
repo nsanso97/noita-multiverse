@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "core:time"
-import mu "vendor:microui"
 import rl "vendor:raylib"
 
 // Layout is in pixel units (see render.odin): 1 unit = one pixel of Noita's UI art.
@@ -66,24 +65,6 @@ short_kind :: proc(k: Kind) -> string {
 
 tw :: proc(s: string) -> i32 {return text_w(.Text, s)}
 
-draw_str :: proc(ctx: ^mu.Context, s: string, x, y: i32, c: Color, f := Face.Text) {
-	mu.draw_text(ctx, mu_font(f), s, {x, y}, mu_c(c))
-}
-
-mid_y :: proc(r: Rect) -> i32 {return r.y + (r.h - LINE_H) / 2}
-
-draw_mid :: proc(ctx: ^mu.Context, s: string, x: i32, r: Rect, c: Color) {
-	draw_str(ctx, s, x, mid_y(r), c)
-}
-
-draw_right :: proc(ctx: ^mu.Context, s: string, right: i32, r: Rect, c: Color) {
-	draw_str(ctx, s, right - tw(s), mid_y(r), c)
-}
-
-draw_center :: proc(ctx: ^mu.Context, s: string, r: Rect, c: Color) {
-	draw_str(ctx, s, r.x + (r.w - tw(s)) / 2, mid_y(r), c)
-}
-
 fit :: proc(s: string, w: i32) -> string {
 	if tw(s) <= w {return s}
 	n := len(s)
@@ -96,13 +77,6 @@ fit :: proc(s: string, w: i32) -> string {
 	return ""
 }
 
-next_row :: proc(ctx: ^mu.Context, h: i32) -> Rect {
-	mu.layout_row(ctx, {-1}, h)
-	return rect_of(mu.layout_next(ctx))
-}
-
-gap :: proc(ctx: ^mu.Context, h: i32) {next_row(ctx, h)}
-
 // ---- time ----
 
 parse_created :: proc(s: string) -> (t: time.Time, ok: bool) {
@@ -114,7 +88,9 @@ parse_created :: proc(s: string) -> (t: time.Time, ok: bool) {
 rel_time :: proc(created: string) -> string {
 	t, ok := parse_created(created)
 	if !ok {return ""}
-	secs := int(time.duration_seconds(time.diff(t, time.time_add(time.now(), local_offset))))
+	now := time.time_add(time.now(), local_offset)
+	when HARNESS {if f, ok := harness_now(); ok {now = f}}
+	secs := int(time.duration_seconds(time.diff(t, now)))
 	switch {
 	case secs < 60: return "now"
 	case secs < 3600: return fmt.tprintf("%dm ago", secs / 60)
@@ -179,27 +155,9 @@ tip_stat :: proc(label, value: string, icon := "", vc := COL_WHITE) {
 	append(&tip_lines, Tip_Line{kind = .Stat, text = label, value = value, col = COL_DIM, vcol = vc, icon = icon})
 }
 
-// Hover test that respects dialogs and the scroll clip.
-hover_in :: proc(ctx: ^mu.Context, r: Rect) -> bool {
-	return !ui_modal && mu.rect_overlaps_vec2(mu_r(r), ctx.mouse_pos) && mu.rect_overlaps_vec2(mu.get_clip_rect(ctx), ctx.mouse_pos)
-}
-
-// One-line tooltip while the cursor is over r.
-tip_on :: proc(ctx: ^mu.Context, r: Rect, s: string) {
-	if s != "" && hover_in(ctx, r) {tip_begin(); tip_text(s)}
-}
-
 TIP_PAD :: SP3
 
 // ---- widgets ----
-
-ctl :: proc(ctx: ^mu.Context, id: mu.Id, r: Rect, enabled := true) -> (hover, clicked: bool) {
-	live := enabled && !ui_modal
-	mu.update_control(ctx, id, mu_r(r), live ? {} : {.NO_INTERACT})
-	hover = live && ctx.hover_id == id
-	clicked = live && ctx.mouse_pressed_bits == {.LEFT} && ctx.focus_id == id
-	return
-}
 
 Btn :: enum {
 	Normal,
@@ -230,74 +188,7 @@ btn_style :: proc(style: Btn, hover, down, enabled: bool) -> (fill, line, text: 
 	return
 }
 
-button :: proc(ctx: ^mu.Context, r: Rect, label: string, style := Btn.Normal, enabled := true) -> bool {
-	id := mu.get_id(ctx, label)
-	hover, clicked := ctl(ctx, id, r, enabled)
-	down := enabled && ctx.focus_id == id && !ui_modal
-	fill, line, text := btn_style(style, hover, down, enabled)
-	boxed(ctx, .Box, r, fill, line)
-	draw_center(ctx, label, r, text)
-	return clicked
-}
-
-// Square icon button; `name` is its id, its harness name and its tooltip.
-icon_button :: proc(ctx: ^mu.Context, r: Rect, b: Bmp, name: string, style := Btn.Normal, enabled := true, on := false) -> bool {
-	id := mu.get_id(ctx, name)
-	hover, clicked := ctl(ctx, id, r, enabled)
-	down := enabled && ctx.focus_id == id && !ui_modal
-	fill, line, text := btn_style(style, hover, down, enabled)
-	if on && enabled {line, text = COL_GOLD_LINE, COL_GOLD}
-	boxed(ctx, .Box, r, fill, line)
-	bmp(ctx, b, r, text)
-	hname(name, r)
-	if hover {tip_begin(); tip_text(name)}
-	return clicked
-}
-
-// `off_label` set: the label follows the state ("On" / "Off").
-check_box :: proc(ctx: ^mu.Context, r: Rect, label: string, v: ^bool, tip := "", off_label := "") {
-	id := mu.get_id(ctx, label)
-	label := label
-	if off_label != "" && !v^ {label = off_label}
-	r := r
-	r.w = min(r.w, 11 + SP4 + tw(label))
-	hover, clicked := ctl(ctx, id, r)
-	box := Rect{r.x, r.y + (r.h - 11) / 2, 11, 11}
-	boxed(ctx, .Box, box, {0, 0, 0, 153}, hover ? COL_GRAY_HOT : COL_GRAY_LINE)
-	if v^ {bmp(ctx, .Check, box, COL_GOLD)}
-	draw_mid(ctx, label, r.x + 11 + SP4, r, hover ? COL_WHITE : COL_TEXT)
-	if clicked {v^ = !v^}
-	if hover && tip != "" {tip_begin(r); tip_text(tip)}
-}
-
-// Section header: arrow, title, dim count. open < 0: no arrow.
-section_header :: proc(ctx: ^mu.Context, r: Rect, title: string, count: int, open: int, id: mu.Id) -> bool {
-	hover, clicked := ctl(ctx, id, r, open >= 0)
-	c := hover ? COL_WHITE : COL_GOLD
-	x := r.x
-	if open >= 0 {
-		bmp(ctx, open == 1 ? .Arrow_D : .Arrow_R, {x, r.y, 7, r.h}, c)
-		x += 12
-	}
-	draw_mid(ctx, title, x, r, c)
-	if count >= 0 {draw_right(ctx, fmt.tprintf("%d", count), r.x + r.w, r, COL_DIM)}
-	return clicked
-}
-
 INPUT_PAD :: SP3 // horizontal inner padding of every text input
-
-// The one text input: frame, padding, placeholder (dimmed, while empty). `focus` grabs focus once.
-text_input :: proc(ctx: ^mu.Context, r: Rect, f: ^Field, hint: string, focus := false) {
-	mu.push_id(ctx, uintptr(f))
-	defer mu.pop_id(ctx)
-	if focus {mu.set_focus(ctx, mu.get_id(ctx, uintptr(&f.buf[0])))}
-	saved := ctx.style.padding
-	ctx.style.padding = INPUT_PAD
-	mu.layout_set_next(ctx, mu_r(r), false)
-	mu.textbox(ctx, f.buf[:], &f.len)
-	ctx.style.padding = saved
-	if f.len == 0 {draw_mid(ctx, fit(hint, r.w - 2 * INPUT_PAD), r.x + INPUT_PAD, r, COL_DISABLED)}
-}
 
 // ---- main layout ----
 
@@ -361,360 +252,371 @@ newest :: proc(rows: []Row) -> ^Row {
 	return best
 }
 
-ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
-	w, h := ui_size()
-	if cnt := mu.get_container(ctx, "main"); cnt != nil {cnt.rect = {0, 0, w, h}}
-	if !mu.begin_window(ctx, "main", {0, 0, w, h}, {.NO_TITLE, .NO_RESIZE, .NO_CLOSE, .NO_SCROLL}) {return}
-	defer mu.end_window(ctx)
+ui :: proc(app: ^App) -> (act: Action) {
 	busy := app.job != nil
 	ui_modal = app.confirm != nil || app.more_open
 	more.valid = false
-	typing := ctx.focus_id != 0
-	if ui_modal {mu.set_focus(ctx, 0)}
+	typing := gui.focus != 0
+	if ui_modal && gui.focus != eid("confirm.name").id {gui.focus = 0}
 	tip_begin()
 
 	kind, is_kind := tab_kind(app.tab)
 	rows: []Row
 	if is_kind {rows = build_rows(app, kind)}
 
-	// header strip
-	hdr := Rect{M, M, w - 2 * M, HDR_H}
-	panel(ctx, .Panel, hdr)
-	{
-		x := hdr.x + PAD
-		by := hdr.y + (hdr.h - BTN_H) / 2
-		row := Rect{0, by, 0, BTN_H}
-		running := app.running.noita
-		status :: proc(ctx: ^mu.Context, x: i32, row: Rect, label: string, on: bool) -> i32 {
-			mu.draw_rect(ctx, {x, row.y + (row.h - 5) / 2, 5, 5}, mu_c(on ? COL_GREEN : COL_DISABLED))
-			draw_mid(ctx, label, x + 11, row, on ? COL_TEXT : COL_DIM)
-			return 11 + tw(label) + SP5
-		}
-		x += SP1
-		x += status(ctx, x, row, "Noita", running)
-		if app.settings.proxy_exe != "" || app.running.proxy {x += status(ctx, x, row, "Proxy", app.running.proxy)}
-		x += SP1
-		idle := !app.running.noita && !busy && app.confirm == nil
-		if button(ctx, {x, by, btn_w("Play"), BTN_H}, "Play", .Normal, idle) {act = {type = .Play}}
-		x += btn_w("Play") + SP2
-		if button(ctx, {x, by, btn_w("Play EW"), BTN_H}, "Play EW", .Normal, idle && app.settings.proxy_exe != "" && !app.running.proxy) {act = {type = .Play, ew = true}}
-
-		right := hdr.x + hdr.w - PAD
+	if box(eid("main"), {w = sz_fixed(gui.w), h = sz_fixed(gui.h), dir = .Column, pad = pad_all(M), gap = G}) {
+		if a := header(app, rows, is_kind, busy); a.type != .None {act = a}
+		tabs_row(app, is_kind)
 		if is_kind {
-			lw := btn_w("Latest")
-			latest := newest(rows)
-			_, have_live := live(app)
-			lr := Rect{right - lw, by, lw, BTN_H}
-			if button(ctx, lr, "Latest", .Normal, latest != nil && have_live && !busy) {act = load_action(latest.e, latest.src)}
-			tip_on(ctx, lr, "Load newest")
-			right -= lw + G
+			bw := gui.w - 2 * M
+			lw := clamp(bw * 2 / 5, 170, 260)
+			if box(ID_ANON, {w = sz_grow(), h = sz_grow(), gap = G}) {
+				if a := list_pane(app, kind, lw, rows, typing); a.type != .None {act = a}
+				if a := detail_pane(app, kind, bw - lw - G, rows); a.type != .None {act = a}
+			}
+		} else {
+			settings_tab(app)
 		}
-		if busy {draw_right(ctx, fmt.tprintf("%s...", app.job.label), right, row, COL_GOLD)}
+		log_strip(app)
 	}
-
-	// tabs
-	ty := hdr.y + hdr.h + G
-	tx := i32(M)
-	for t in Tab {
-		label := TAB_LABELS[t]
-		tr := Rect{tx, ty, tw(label) + 2 * SP4 + 2, BTN_H}
-		hover, clicked := ctl(ctx, mu.get_id(ctx, label), tr)
-		active := app.tab == t
-		line := active ? COL_GRAY_SEL : hover ? COL_GRAY_HOT : COL_GRAY_LINE
-		boxed(ctx, .Box, tr, active ? COL_BOX_FILL : {0, 0, 0, 153}, line)
-		draw_center(ctx, label, tr, active ? COL_GOLD : hover ? COL_WHITE : COL_DIM)
-		if clicked && !active {
-			app.tab = t
-			app.selected = ""
-		}
-		tx += tr.w + SP2
-	}
-	if is_kind {
-		fr := Rect{w - M - 120, ty, 120, BTN_H}
-		text_input(ctx, fr, &app.filter, "Filter")
-	}
-
-	// log strip
-	log_h := BTN_H
-	hist_h: i32 = app.log_open ? 90 : 0
-	log_r := Rect{M, h - M - log_h, w - 2 * M, log_h}
-	body_y := ty + BTN_H + G
-	body := Rect{M, body_y, w - 2 * M, log_r.y - hist_h - (app.log_open ? G : 0) - G - body_y}
-
-	if is_kind {
-		lw := clamp(body.w * 2 / 5, 170, 260)
-		L := Rect{body.x, body.y, lw, body.h}
-		R := Rect{body.x + lw + G, body.y, body.w - lw - G, body.h}
-		if a := list_pane(ctx, app, kind, L, rows, typing); a.type != .None {act = a}
-		if a := detail_pane(ctx, app, kind, R, rows); a.type != .None {act = a}
-	} else {
-		panel(ctx, .Panel_Gray, body)
-		settings_tab(ctx, app, body)
-	}
-	log_strip(ctx, app, log_r, hist_h)
-
 	if ui_modal {act = {}}
 	return
 }
 
-log_strip :: proc(ctx: ^mu.Context, app: ^App, r: Rect, hist_h: i32) {
-	if app.log_open {
-		hr := Rect{r.x, r.y - hist_h - G, r.w, hist_h}
-		panel(ctx, .Panel_Gray, hr)
-		mu.layout_set_next(ctx, {hr.x + PAD, hr.y + PAD, hr.w - 2 * PAD, hr.h - 2 * PAD}, false)
-		saved_pad := ctx.style.padding
-		ctx.style.padding = 0
-		mu.begin_panel(ctx, "log", {.NO_FRAME})
-		ctx.style.padding = saved_pad
-		cnt := mu.get_current_container(ctx)
-		mu.layout_row(ctx, {-1}, LINE_H + SP1)
-		for l in app.log {
-			lr := rect_of(mu.layout_next(ctx))
-			draw_str(ctx, l, lr.x, lr.y, strings.contains(l, "Error") ? COL_RED : COL_DIM)
-		}
-		mu.end_panel(ctx)
-		if app.log_seen != len(app.log) {
-			app.log_seen = len(app.log)
-			cnt.scroll.y = cnt.content_size.y
+// Pill: 5x5 dot and name, `SP5` after.
+status :: proc(text: string, on: bool) {
+	if box(ID_ANON, {h = sz_fixed(BTN_H), ay = .Center}) {
+		if box(ID_ANON, {w = sz_fixed(5), h = sz_fixed(5), bg = on ? COL_GREEN : COL_DISABLED}) {}
+		spacer(6, 1)
+		label(text, on ? COL_TEXT : COL_DIM)
+		spacer(SP5, 1)
+	}
+}
+
+header :: proc(app: ^App, rows: []Row, is_kind, busy: bool) -> (act: Action) {
+	hdr := Box{w = sz_grow(), h = sz_fixed(HDR_H), pad = {PAD, PAD, 0, 0}, ay = .Center, paint = {kind = .Shape, shape = .Panel, c0 = COL_WHITE}}
+	if box(eid("hdr"), hdr) {
+		spacer(SP1, 1)
+		status("Noita", app.running.noita)
+		if app.settings.proxy_exe != "" || app.running.proxy {status("Proxy", app.running.proxy)}
+		spacer(SP1, 1)
+		idle := !app.running.noita && !busy && app.confirm == nil
+		if button_el("Play", "Play", btn_w("Play"), .Normal, idle) {act = {type = .Play}}
+		spacer(SP2, 1)
+		if button_el("Play EW", "Play EW", btn_w("Play EW"), .Normal, idle && app.settings.proxy_exe != "" && !app.running.proxy) {act = {type = .Play, ew = true}}
+		spacer(0, 1)
+		if busy {label(fmt.tprintf("%s...", app.job.label), COL_GOLD)}
+		if is_kind {
+			spacer(G, 1)
+			latest := newest(rows)
+			_, have_live := live(app)
+			if button_el("Latest", "Latest", btn_w("Latest"), .Normal, latest != nil && have_live && !busy) {act = load_action(latest.e, latest.src)}
+			if hover_el(eid("Latest")) {tip_begin(); tip_text("Load newest")}
 		}
 	}
-	hover, clicked := ctl(ctx, mu.get_id(ctx, "logstrip"), r)
+	return
+}
+
+tabs_row :: proc(app: ^App, is_kind: bool) {
+	if box(ID_ANON, {w = sz_grow(), h = sz_fixed(BTN_H), gap = SP2}) {
+		for t in Tab {
+			text := TAB_LABELS[t]
+			e := eid(fmt.tprintf("tab.%s", text))
+			it := interact(e)
+			active := app.tab == t
+			line := active ? COL_GRAY_SEL : it.hot ? COL_GRAY_HOT : COL_GRAY_LINE
+			fill := active ? COL_BOX_FILL : Color{0, 0, 0, 153}
+			if box(e, {w = sz_fixed(tw(text) + 2 * SP4 + 2), h = sz_fixed(BTN_H), ax = .Center, ay = .Center, paint = {kind = .Boxed, shape = .Box, c0 = fill, c1 = line}}) {
+				label(text, active ? COL_GOLD : it.hot ? COL_WHITE : COL_DIM)
+			}
+			if it.clicked && !active {
+				app.tab = t
+				app.selected = ""
+			}
+		}
+		if is_kind {
+			spacer(0, 1)
+			if box(ID_ANON, {w = sz_fixed(120), h = sz_fixed(BTN_H)}) {text_field("filter", &app.filter, "Filter")}
+		}
+	}
+}
+
+log_strip :: proc(app: ^App) {
+	if app.log_open {
+		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(90), pad = pad_all(PAD), paint = {kind = .Shape, shape = .Panel_Gray, c0 = COL_WHITE}}) {
+			if scroll_view("log", {w = sz_grow(), gap = SP1}) {
+				for l in app.log {
+					if box(ID_ANON, {w = sz_grow(), h = sz_fixed(LINE_H + SP1)}) {label(l, strings.contains(l, "Error") ? COL_RED : COL_DIM)}
+				}
+			}
+		}
+		if app.log_seen != len(app.log) {
+			app.log_seen = len(app.log)
+			scroll_bottom("log")
+		}
+	}
+	e := eid("logstrip")
+	it := interact(e)
 	last := len(app.log) > 0 ? app.log[len(app.log) - 1] : ""
 	bad := strings.contains(last, "Error")
-	draw_mid(ctx, fit(last, r.w - 2 * PAD - 12), r.x + PAD, r, bad ? COL_RED : hover ? COL_TEXT : COL_DIM)
-	bmp(ctx, app.log_open ? .Arrow_D : .Arrow_R, {r.x + r.w - PAD - 7, r.y, 7, r.h}, hover ? COL_WHITE : COL_DIM)
-	if clicked {
+	if box(e, {w = sz_grow(), h = sz_fixed(BTN_H), pad = {PAD, PAD, 0, 0}, ay = .Center}) {
+		label(fit(last, gui.w - 2 * M - 2 * PAD - 12), bad ? COL_RED : it.hot ? COL_TEXT : COL_DIM)
+		spacer(0, 1)
+		bmp_el(app.log_open ? .Arrow_D : .Arrow_R, it.hot ? COL_WHITE : COL_DIM, 7, BTN_H)
+	}
+	if it.clicked {
 		app.log_open = !app.log_open
 		app.log_seen = -1
 	}
 }
 
-list_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, L: Rect, rows: []Row, typing: bool) -> (act: Action) {
-	panel(ctx, .Panel_Gray, L)
-	in_ := Rect{L.x + PAD, L.y + PAD, L.w - 2 * PAD, L.h - 2 * PAD}
-	// save row
+// Section header: arrow, title, dim count right-aligned.
+section_el :: proc(id, title: string, count: int, open: bool) -> bool {
+	e := eid(fmt.tprintf("sec.%s", id))
+	it := interact(e)
+	c := it.hot ? COL_WHITE : COL_GOLD
+	if box(e, {w = sz_grow(), h = sz_fixed(ROW_H), ay = .Center}) {
+		bmp_el(open ? .Arrow_D : .Arrow_R, c, 7, ROW_H)
+		spacer(5, 1)
+		label(title, c)
+		spacer(0, 1)
+		label(fmt.tprintf("%d", count), COL_DIM)
+	}
+	return it.clicked
+}
+
+list_pane :: proc(app: ^App, kind: Kind, lw: i32, rows: []Row, typing: bool) -> (act: Action) {
 	ew_missing := kind == .Ew && app.resolved_ew == ""
 	_, have_live := live(app)
-	bw := btn_w("Save")
-	sr := Rect{in_.x, in_.y, in_.w - bw - SP2, BTN_H}
-	text_input(ctx, sr, &app.name, "Name")
-	name := string(app.name.buf[:app.name.len])
-	can_save := app.job == nil && valid_name(name) && have_live && !ew_missing
-	if button(ctx, {sr.x + sr.w + SP2, sr.y, bw, BTN_H}, "Save", .Primary, can_save) {act = {type = .Save, kind = kind, name = name}}
-
-	// list
-	pr := Rect{in_.x, sr.y + sr.h + SP4, in_.w, in_.h - BTN_H - SP4}
-	mu.layout_set_next(ctx, mu_r(pr), false)
-	saved_pad, saved_sp := ctx.style.padding, ctx.style.spacing
-	ctx.style.padding, ctx.style.spacing = 0, SP1
-	mu.begin_panel(ctx, "list", {.NO_FRAME})
-	ctx.style.padding = saved_pad
-	cnt := mu.get_current_container(ctx)
-	// With a scrollbar, rows stop PAD short of it: the same gap as scrollbar to panel edge.
-	rw: i32 = cnt.body.w < pr.w ? cnt.body.w - PAD : -1
-	lrow := proc(ctx: ^mu.Context, h: i32, rw: i32) -> Rect {
-		mu.layout_row(ctx, {rw}, h)
-		return rect_of(mu.layout_next(ctx))
-	}
-	if ew_missing {
-		r := lrow(ctx, 2 * ROW_H, rw)
-		draw_str(ctx, fit("Set the EW save_state folder in Settings", r.w), r.x + SP2, r.y + SP2, COL_DIM)
-	}
-	// keyboard
-	sel_i := -1
-	for r, i in rows {if r.kind == .Item && r.e.path == app.selected {sel_i = i}}
-	if !typing && !ui_modal {
-		step := 0
-		if key_pressed_repeat(.DOWN) {step = 1} else if key_pressed_repeat(.UP) {step = -1}
-		if step != 0 {
-			i := sel_i
-			for {
-				i += step
-				if i < 0 || i >= len(rows) {break}
-				if rows[i].kind == .Item {
-					delete(app.selected, heap)
-					app.selected = strings.clone(rows[i].e.path, heap)
-					app.scroll_to_sel = true
-					sel_i = i
-					break
+	pane := Box{w = sz_fixed(lw), h = sz_grow(), dir = .Column, pad = pad_all(PAD), gap = SP4, paint = {kind = .Shape, shape = .Panel_Gray, c0 = COL_WHITE}}
+	if box(eid("list"), pane) {
+		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(BTN_H), gap = SP2}) {
+			text_field("name", &app.name, "Name")
+			name := string(app.name.buf[:app.name.len])
+			can_save := app.job == nil && valid_name(name) && have_live && !ew_missing
+			if button_el("Save", "Save", btn_w("Save"), .Primary, can_save) {act = {type = .Save, kind = kind, name = name}}
+		}
+		// Rows stop PAD short of the scrollbar.
+		view, cont, found := scroll_extent("rows")
+		rw := lw - 2 * PAD - (found && cont > view ? SB_W + PAD : 0)
+		// keyboard
+		sel_i := -1
+		for r, i in rows {if r.kind == .Item && r.e.path == app.selected {sel_i = i}}
+		if !typing && !ui_modal {
+			step := 0
+			if key_pressed_repeat(.DOWN) {step = 1} else if key_pressed_repeat(.UP) {step = -1}
+			if step != 0 {
+				i := sel_i
+				for {
+					i += step
+					if i < 0 || i >= len(rows) {break}
+					if rows[i].kind == .Item {
+						delete(app.selected, heap)
+						app.selected = strings.clone(rows[i].e.path, heap)
+						app.scroll_to_sel = true
+						sel_i = i
+						break
+					}
+				}
+				if sel_i < 0 {
+					for r in rows {if r.kind == .Item {
+						app.selected = strings.clone(r.e.path, heap)
+						app.scroll_to_sel = true
+						break
+					}}
 				}
 			}
-			if sel_i < 0 {
-				for r, i in rows {if r.kind == .Item {
-					app.selected = strings.clone(r.e.path, heap)
-					app.scroll_to_sel = true
-					break
-				}}
+			if key_pressed(.ENTER) && sel_i >= 0 && app.job == nil {act = load_action(rows[sel_i].e, rows[sel_i].src)}
+		}
+		if app.scroll_to_sel { // from last frame's rect, before the view reads its offset
+			for r in rows {
+				if r.kind == .Item && r.e.path == app.selected {
+					if rr, ok := element_rect(eid(r.e.path)); ok {
+						scroll_reveal("rows", rr)
+						app.scroll_to_sel = false
+					}
+				}
 			}
 		}
-		if key_pressed(.ENTER) && sel_i >= 0 && app.job == nil {act = load_action(rows[sel_i].e, rows[sel_i].src)}
-	}
-	for r in rows {
-		switch r.kind {
-		case .Header:
-			if r.gap {gap(ctx, SP3)}
-			rr := lrow(ctx, ROW_H, rw)
-			if section_header(ctx, rr, r.title, r.count, r.open ? 1 : 0, mu.get_id(ctx, r.id)) {
-				app.open_sections[strings.clone(r.id, heap)] = !r.open
-			}
-		case .Hint:
-			rr := lrow(ctx, ROW_H, rw)
-			draw_mid(ctx, r.title, rr.x + 12, rr, COL_DIM)
-		case .Item:
-			rr := lrow(ctx, ROW_H, rw)
-			if item_row(ctx, app, rr, r) {
-				now := rl.GetTime()
-				if app.click_path == r.e.path && now - app.click_time < 0.5 && app.job == nil {
-					act = load_action(r.e, r.src)
-					app.click_path = ""
-				} else {
-					delete(app.click_path, heap)
-					app.click_path = strings.clone(r.e.path, heap)
-					app.click_time = now
+		if scroll_view("rows", {w = sz_grow(), gap = SP1}, PAD) {
+			if ew_missing {
+				if box(ID_ANON, {w = sz_grow(), h = sz_fixed(2 * ROW_H), pad = {SP2, 0, SP2, 0}}) {
+					label(fit("Set the EW save_state folder in Settings", rw), COL_DIM)
 				}
-				delete(app.selected, heap)
-				app.selected = strings.clone(r.e.path, heap)
 			}
-			if app.scroll_to_sel && app.selected == r.e.path {
-				b := cnt.body
-				if rr.y < b.y {cnt.scroll.y -= b.y - rr.y} else if rr.y + rr.h > b.y + b.h {cnt.scroll.y += rr.y + rr.h - b.y - b.h}
-				app.scroll_to_sel = false
+			for r in rows {
+				switch r.kind {
+				case .Header:
+					if r.gap {spacer(1, SP3)}
+					if section_el(r.id, r.title, r.count, r.open) {app.open_sections[strings.clone(r.id, heap)] = !r.open}
+				case .Hint:
+					if box(ID_ANON, {w = sz_grow(), h = sz_fixed(ROW_H), pad = {12, 0, 0, 0}, ay = .Center}) {label(r.title, COL_DIM)}
+				case .Item:
+					id := eid(r.e.path)
+					if item_row(app, id, rw, r) {
+						now := rl.GetTime()
+						if app.click_path == r.e.path && now - app.click_time < 0.5 && app.job == nil {
+							act = load_action(r.e, r.src)
+							app.click_path = ""
+						} else {
+							delete(app.click_path, heap)
+							app.click_path = strings.clone(r.e.path, heap)
+							app.click_time = now
+						}
+						delete(app.selected, heap)
+						app.selected = strings.clone(r.e.path, heap)
+					}
+				}
 			}
 		}
 	}
-	mu.end_panel(ctx)
-	ctx.style.spacing = saved_sp
 	return
 }
 
 // One list row, styled like Noita's save banners: flat fill, shade strip, 1px hover outline.
-item_row :: proc(ctx: ^mu.Context, app: ^App, r: Rect, row: Row) -> bool {
+item_row :: proc(app: ^App, id: Id, rw: i32, row: Row) -> bool {
 	e := row.e
 	selected := app.selected == e.path
-	hover, clicked := ctl(ctx, mu.get_id(ctx, e.path), r)
-	mu.draw_rect(ctx, mu_r(r), mu_c(COL_ROW))
-	mu.draw_rect(ctx, {r.x, r.y + r.h - 2, r.w, 2}, mu_c(COL_ROW_SHADE))
-	if selected {outline(ctx, r, COL_GOLD_LINE)} else if hover {outline(ctx, r, COL_ROW_HOT)}
-	x := r.x + SP4
-	right := r.x + r.w - SP4
-	if e.meta.pinned {
-		bmp(ctx, .Pin, {x, r.y, 5, r.h - 2}, COL_GOLD)
-		x += 5 + SP3
-	}
+	it := interact(id)
+	line := selected ? COL_GOLD_LINE : it.hot ? COL_ROW_HOT : Color{}
 	rel := rel_time(e.meta.created)
-	draw_mid(ctx, rel, right - tw(rel), {r.x, r.y, r.w, r.h - 2}, COL_DIM)
-	name := display_name(e, row.src)
-	draw_mid(ctx, fit(name, right - tw(rel) - SP4 - x), x, {r.x, r.y, r.w, r.h - 2}, selected || hover ? COL_WHITE : COL_TEXT)
-	return clicked
+	pin: i32 = e.meta.pinned ? 5 + SP3 : 0
+	name := fit(display_name(e, row.src), rw - 3 * SP4 - pin - tw(rel))
+	if box(id, {w = sz_grow(), h = sz_fixed(ROW_H), dir = .Column, paint = {kind = .Row, c0 = COL_ROW, c1 = COL_ROW_SHADE, c2 = line}}) {
+		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(ROW_H - 2), pad = {SP4, SP4, 0, 0}, ay = .Center}) {
+			if e.meta.pinned {
+				bmp_el(.Pin, COL_GOLD, 5, ROW_H - 2)
+				spacer(SP3, 1)
+			}
+			label(name, selected || it.hot ? COL_WHITE : COL_TEXT)
+			spacer(0, 1)
+			label(rel, COL_DIM)
+		}
+	}
+	return it.clicked
 }
 
 // ---- detail pane ----
 
-detail_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, R: Rect, rows: []Row) -> (act: Action) {
-	panel(ctx, .Panel_Gray, R)
+BLEED :: 3 // the scroll view reaches this far past the content: room for the slot hover frame
+
+detail_pane :: proc(app: ^App, kind: Kind, w: i32, rows: []Row) -> (act: Action) {
 	var_row: ^Row
 	for &r in rows {if r.kind == .Item && r.e.path == app.selected {var_row = &r}}
-	x, iw := R.x + PAD, R.w - 2 * PAD
-	if var_row == nil {
-		draw_center(ctx, "Select a save", R, COL_DIM)
-		return
-	}
-	e := var_row.e
-	src := var_row.src
-	y := R.y + PAD
-	// header: name left; clock + age right on the same line
-	rel := rel_time(e.meta.created)
-	agew := 12 + tw(rel)
-	ar := Rect{x + iw - agew, y, agew, TXT_H}
-	draw_mid(ctx, fit(display_name(e, src), iw - agew - SP4), x, {x, y, iw, TXT_H}, COL_WHITE)
-	bmp(ctx, .Clock, {ar.x, y, 7, TXT_H}, COL_DIM)
-	draw_mid(ctx, rel, ar.x + 12, ar, COL_DIM)
-	if hover_in(ctx, ar) {
-		tip_begin()
-		tip_text(e.meta.created[:min(16, len(e.meta.created))])
-		if e.meta.note != "" {tip_text(e.meta.note, COL_DIM)}
-	}
-	y += TXT_H + SP4
-
-	// actions
-	ay := R.y + R.h - PAD - BTN_H
-	_, have_live := live(app)
-	ok := have_live && app.job == nil
-	ax := x
-	if button(ctx, {ax, ay, btn_w("Load"), BTN_H}, "Load", .Primary, ok) {act = load_action(e, src)}
-	ax += btn_w("Load") + SP2
-	if src == .Stored {
-		if icon_button(ctx, {ax, ay, BTN_H, BTN_H}, .Pencil, "Rename", .Normal, app.job == nil) {act = {type = .Rename, kind = e.meta.kind, entry = e^}}
-	} else {
-		if icon_button(ctx, {ax, ay, BTN_H, BTN_H}, .Pin, e.meta.pinned ? "Unpin" : "Pin", .Normal, app.job == nil, e.meta.pinned) {act = {type = .Pin, entry = e^, pin = !e.meta.pinned}}
-	}
-	more_r := Rect{R.x + R.w - PAD - BTN_H, ay, BTN_H, BTN_H}
-	if icon_button(ctx, more_r, .Dots, "More", .Normal, app.job == nil) {app.more_open = true}
-	more.valid, more.anchor = true, more_r
-	more.act = {type = .Delete, kind = e.meta.kind, entry = e^, stored = src == .Stored}
-	if app.more_open {tip_begin()}
-
-	// scrolling body: run details
-	if e.meta.kind != .Unlocks {
-		// Padding leaves room for the slot hover frame (3 units) so the clip doesn't cut it.
-		BLEED :: 3
-		dr := Rect{x - BLEED, y - BLEED, iw + BLEED, ay - SP4 - y + 2 * BLEED}
-		mu.layout_set_next(ctx, mu_r(dr), false)
-		pad0 := ctx.style.padding
-		ctx.style.padding = BLEED
-		mu.begin_panel(ctx, "details", {.NO_FRAME})
-		ctx.style.padding = pad0
-		draw_run_details(ctx, app, e, dr.w - 2 * BLEED - ctx.style.scrollbar_size - SP2)
-		mu.end_panel(ctx)
+	pane := Box{w = sz_grow(), h = sz_grow(), dir = .Column, paint = {kind = .Shape, shape = .Panel_Gray, c0 = COL_WHITE}}
+	if box(eid("detail"), pane) {
+		if var_row == nil {
+			if box(ID_ANON, {w = sz_grow(), h = sz_grow(), ax = .Center, ay = .Center}) {label("Select a save", COL_DIM)}
+			return
+		}
+		e := var_row.e
+		src := var_row.src
+		iw := w - 2 * PAD
+		spacer(1, PAD)
+		// title: name left; clock + age right
+		rel := rel_time(e.meta.created)
+		agew := 12 + tw(rel)
+		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(TXT_H), pad = {PAD, PAD, 0, 0}, ay = .Center}) {
+			label(fit(display_name(e, src), iw - agew - SP4), COL_WHITE)
+			spacer(0, 1)
+			age := eid("detail.age")
+			if box(age, {h = sz_fixed(TXT_H), ay = .Center}) {
+				bmp_el(.Clock, COL_DIM, 7, TXT_H)
+				spacer(5, 1)
+				label(rel, COL_DIM)
+			}
+			if hover_el(age) {
+				tip_begin()
+				tip_text(e.meta.created[:min(16, len(e.meta.created))])
+				if e.meta.note != "" {tip_text(e.meta.note, COL_DIM)}
+			}
+		}
+		if e.meta.kind != .Unlocks {
+			spacer(1, SP4 - BLEED)
+			if box(ID_ANON, {w = sz_grow(), h = sz_grow(), pad = {PAD - BLEED, PAD, 0, 0}}) {
+				// Fixed content width: the bar's room is always reserved.
+				cw := iw - BLEED - SB_W - SP2
+				if scroll_view("details", {w = sz_fixed(cw + 2 * BLEED), pad = pad_all(BLEED), gap = SP1}) {
+					draw_run_details(app, e, cw)
+				}
+			}
+			spacer(1, SP4 - BLEED)
+		} else {
+			spacer(0, 0)
+		}
+		// actions
+		_, have_live := live(app)
+		ok := have_live && app.job == nil
+		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(BTN_H), pad = {PAD, PAD, 0, 0}, gap = SP2}) {
+			if button_el("Load", "Load", btn_w("Load"), .Primary, ok) {act = load_action(e, src)}
+			if src == .Stored {
+				if icon_el("Rename", .Pencil, .Normal, app.job == nil) {act = {type = .Rename, kind = e.meta.kind, entry = e^}}
+			} else {
+				if icon_el(e.meta.pinned ? "Unpin" : "Pin", .Pin, .Normal, app.job == nil, e.meta.pinned) {act = {type = .Pin, entry = e^, pin = !e.meta.pinned}}
+			}
+			spacer(0, 1)
+			if icon_el("More", .Dots, .Normal, app.job == nil) {app.more_open = true}
+		}
+		spacer(1, PAD)
+		if mr, found := element_rect(eid("More")); found {
+			more.valid, more.anchor = true, mr
+			more.act = {type = .Delete, kind = e.meta.kind, entry = e^, stored = src == .Stored}
+		}
+		if app.more_open {tip_begin()}
 	}
 	return
 }
 
 // ---- settings ----
 
-settings_tab :: proc(ctx: ^mu.Context, app: ^App, body: Rect) {
-	foot: i32 = BTN_H + SP4
-	mu.layout_set_next(ctx, {body.x + PAD, body.y + PAD, body.w - 2 * PAD, body.h - 2 * PAD - foot}, false)
-	saved_pad := ctx.style.padding
-	ctx.style.padding = 0
-	mu.begin_panel(ctx, "settings", {.NO_FRAME})
-	ctx.style.padding = saved_pad
+ui_scale_edit: Field
+
+settings_tab :: proc(app: ^App) {
 	LW :: 90
-	fw := body.w - 2 * PAD - LW - SP4 - ctx.style.scrollbar_size - SP2
-	label :: proc(ctx: ^mu.Context, s: string) {
-		r := rect_of(mu.layout_next(ctx))
-		draw_mid(ctx, s, r.x + SP2, r, COL_TEXT)
+	fw := gui.w - 2 * M - 2 * PAD - LW - SP4 - SB_W - SP2 // the bar's room is reserved
+	if box(eid("settings.panel"), {w = sz_grow(), h = sz_grow(), dir = .Column, pad = pad_all(PAD), gap = SP4, paint = {kind = .Shape, shape = .Panel_Gray, c0 = COL_WHITE}}) {
+		if scroll_view("settings", {w = sz_grow(), gap = SP1}) {
+			name :: proc(s: string) {
+				if box(ID_ANON, {w = sz_fixed(LW), h = sz_fixed(BTN_H), pad = {SP2, 0, 0, 0}, ay = .Center}) {label(s, COL_TEXT)}
+			}
+			row :: proc(id, s: string, f: ^Field, auto: string, fw: i32) {
+				if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
+					name(s)
+					if box(ID_ANON, {w = sz_fixed(fw), h = sz_fixed(BTN_H)}) {
+						text_field(id, f, auto == "" ? "auto: none" : fmt.tprintf("auto: %s", auto))
+					}
+				}
+			}
+			row("set.data", "App data", &app.f_data, default_app_dir(), fw)
+			row("set.root", "Saves", &app.f_root, detect_save_root_cached(), fw)
+			row("set.install", "Noita", &app.f_install, app.install_dir, fw)
+			spacer(1, SP2)
+			row("set.ew", "EW states", &app.f_ew, default_ew_state(), fw)
+			row("set.proxy", "EW proxy", &app.f_proxy, "", fw)
+			spacer(1, SP2)
+			if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
+				name("Autosave")
+				e, hot := check_el("autosave", "On", &app.f_autosave, "Off")
+				if hot {
+					a, _ := element_rect(e)
+					tip_begin(a)
+					tip_text("Copy after each of Noita's autosaves and on exit")
+				}
+			}
+			if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
+				name("UI scale")
+				number_field("set.scale", &app.f_scale, 70, 0.05, &ui_scale_edit)
+				if box(ID_ANON, {h = sz_fixed(BTN_H), pad = {SP3, 0, 0, 0}, ay = .Center}) {label(fmt.tprintf("0 = auto (%.2f)", os_scale), COL_DIM)}
+			}
+			if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
+				name("Font")
+				if button_el("set.font", FONT_DEFS[app.f_font].label, 170) {app.f_font = font_next(app.f_font, app.install_dir != "")}
+				if hover_el(eid("set.font")) {tip_begin(); tip_text("Click to cycle")}
+			}
+			app.f_scale = clamp(app.f_scale, 0, 4)
+		}
+		if button_el("Apply", "Apply", btn_w("Apply"), .Primary) {form_apply(app)}
 	}
-	row :: proc(ctx: ^mu.Context, s: string, f: ^Field, auto: string, fw: i32) {
-		mu.layout_row(ctx, {LW, fw}, BTN_H)
-		label(ctx, s)
-		text_input(ctx, rect_of(mu.layout_next(ctx)), f, auto == "" ? "auto: none" : fmt.tprintf("auto: %s", auto))
-	}
-	row(ctx, "App data", &app.f_data, default_app_dir(), fw)
-	row(ctx, "Saves", &app.f_root, detect_save_root_cached(), fw)
-	row(ctx, "Noita", &app.f_install, app.install_dir, fw)
-	gap(ctx, SP2)
-	row(ctx, "EW states", &app.f_ew, default_ew_state(), fw)
-	row(ctx, "EW proxy", &app.f_proxy, "", fw)
-	gap(ctx, SP2)
-	mu.layout_row(ctx, {LW, fw}, BTN_H)
-	label(ctx, "Autosave")
-	check_box(ctx, rect_of(mu.layout_next(ctx)), "On", &app.f_autosave, "Copy after each of Noita's autosaves and on exit", "Off")
-	mu.layout_row(ctx, {LW, 70, -1}, BTN_H)
-	label(ctx, "UI scale")
-	mu.number(ctx, &app.f_scale, 0.05, "%.2f")
-	rr := rect_of(mu.layout_next(ctx))
-	draw_mid(ctx, fmt.tprintf("0 = auto (%.2f)", os_scale), rr.x + SP3, rr, COL_DIM)
-	mu.layout_row(ctx, {LW, 170}, BTN_H)
-	label(ctx, "Font")
-	fr := rect_of(mu.layout_next(ctx))
-	have := app.install_dir != ""
-	if button(ctx, fr, FONT_DEFS[app.f_font].label, .Normal) {app.f_font = font_next(app.f_font, have)}
-	tip_on(ctx, fr, "Click to cycle")
-	app.f_scale = clamp(app.f_scale, 0, 4)
-	mu.end_panel(ctx)
-	br := Rect{body.x + PAD, body.y + body.h - PAD - BTN_H, body.w - 2 * PAD, BTN_H}
-	if button(ctx, {br.x, br.y, btn_w("Apply"), BTN_H}, "Apply", .Primary) {form_apply(app)}
 }
 
 // Detection scans Steam libraries; do it once per second at most.

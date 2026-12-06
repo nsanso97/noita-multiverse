@@ -3,7 +3,7 @@ package main
 import "core:fmt"
 import "core:strings"
 
-// Overlays on Clay: floating elements on Root, above everything microui draws.
+// Overlays on Clay: floating elements on Root, above the main screen.
 // z: more backdrop < more popup < confirm backdrop (includes the dialog) < tooltip.
 Z_MORE :: 900
 Z_CONFIRM :: 1000

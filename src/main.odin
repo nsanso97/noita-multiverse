@@ -9,7 +9,6 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "core:time/timezone"
-import mu "vendor:microui"
 import rl "vendor:raylib"
 import "vendor:raylib/rlgl"
 
@@ -145,7 +144,7 @@ App :: struct {
 	lists_arena:           virtual.Arena,
 	lists:                 Lists,
 	f_data, f_root, f_ew, f_proxy, f_install: Field,
-	f_scale:               mu.Real,
+	f_scale:               f32,
 	f_autosave:            bool,
 	f_font:                Font_Id,
 }
@@ -200,7 +199,7 @@ form_load :: proc(app: ^App) {
 	field_set(&app.f_proxy, s.proxy_exe)
 	field_set(&app.f_install, s.noita_install)
 	app.f_autosave = s.autosave
-	app.f_scale = mu.Real(s.ui_scale)
+	app.f_scale = s.ui_scale
 	app.f_font = font_resolve(s.font, app.install_dir != "")
 }
 
@@ -573,9 +572,6 @@ main :: proc() {
 	rl.SetExitKey(.KEY_NULL)
 	rl.SetTargetFPS(30)
 
-	ctx := new(mu.Context)
-	ui_init(ctx)
-
 	// Debug: NMV_SCREENSHOT=file.png [NMV_TAB=n] saves one frame and exits.
 	shot, want_shot := os.lookup_env("NMV_SCREENSHOT", heap)
 	if t, ok := os.lookup_env("NMV_TAB", heap); ok {app.tab = Tab(clamp(int(t[0] - '0'), 0, len(Tab) - 1))}
@@ -596,15 +592,13 @@ main :: proc() {
 		}
 		when HARNESS {if harness_frame(app) {break}}
 
-		ui_input(ctx)
-		mu.begin(ctx)
-		act := ui(ctx, app)
-		mu.end(ctx)
+		ui_input()
 		gui_begin()
+		act := ui(app)
 		confirmed := confirm_dialog(app)
 		if a := more_popup(app); a.type != .None {act = a}
 		tooltip()
-		ui_render(ctx, gui_end())
+		ui_render(gui_end())
 		when HARNESS {harness_after_render()}
 
 		if act.type != .None {request(app, act)}

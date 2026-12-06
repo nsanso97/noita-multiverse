@@ -5,7 +5,6 @@ import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
 import clay "../vendor/clay-odin"
-import mu "vendor:microui"
 import rl "vendor:raylib"
 
 // The UI lives on a pixel grid: 1 unit = 1 pixel of Noita's UI art = S physical px (an integer).
@@ -68,14 +67,6 @@ font_install: string
 font_key: string // the Font setting
 fonts_stale: bool // sans fonts are rasterized per S
 
-ui_init :: proc(ctx: ^mu.Context) {
-	mu.init(ctx, set_clipboard, get_clipboard)
-	ctx.text_width = proc(f: mu.Font, s: string) -> i32 {return text_w(face_of(f), s)}
-	ctx.text_height = proc(f: mu.Font) -> i32 {return LINE_H}
-	ctx.draw_frame = draw_frame
-	theme(ctx)
-}
-
 // Integer physical px per unit: the scale setting (or the OS scale) times 2, rounded.
 scale_factor :: proc(s: f32) -> i32 {return max(i32(math.round(s * 2)), 1)}
 
@@ -93,9 +84,6 @@ update_scale :: proc(override: f32) {
 		rl.SetWindowSize(i32(f32(rl.GetScreenWidth()) * r), i32(f32(rl.GetScreenHeight()) * r))
 	}
 }
-
-face_of :: proc(f: mu.Font) -> Face {return Face(uintptr(f))}
-mu_font :: proc(f: Face) -> mu.Font {return mu.Font(uintptr(f))}
 
 // ---- fonts ----
 
@@ -303,40 +291,6 @@ ui_size :: proc() -> (w, h: i32) {
 	return i32(f32(rl.GetScreenWidth()) / k), i32(f32(rl.GetScreenHeight()) / k)
 }
 
-set_clipboard :: proc(_: rawptr, text: string) -> bool {
-	rl.SetClipboardText(strings.clone_to_cstring(text, context.temp_allocator))
-	return true
-}
-
-get_clipboard :: proc(_: rawptr) -> (string, bool) {
-	c := rl.GetClipboardText()
-	return string(c), c != nil
-}
-
-KEYS := [?]struct {
-	rl: rl.KeyboardKey,
-	mu: mu.Key,
-} {
-	{.LEFT_SHIFT, .SHIFT},
-	{.RIGHT_SHIFT, .SHIFT},
-	{.LEFT_CONTROL, .CTRL},
-	{.RIGHT_CONTROL, .CTRL},
-	{.LEFT_ALT, .ALT},
-	{.RIGHT_ALT, .ALT},
-	{.BACKSPACE, .BACKSPACE},
-	{.DELETE, .DELETE},
-	{.ENTER, .RETURN},
-	{.KP_ENTER, .RETURN},
-	{.LEFT, .LEFT},
-	{.RIGHT, .RIGHT},
-	{.HOME, .HOME},
-	{.END, .END},
-	{.A, .A},
-	{.X, .X},
-	{.C, .C},
-	{.V, .V},
-}
-
 GKEYS := [?]struct {
 	rl: rl.KeyboardKey,
 	g:  Gkey,
@@ -349,33 +303,19 @@ GKEYS := [?]struct {
 	{.END, .End},
 }
 
-ui_input :: proc(ctx: ^mu.Context) {
+ui_input :: proc() {
 	gin_begin_frame()
-	when HARNESS {harness_input(ctx); return}
+	when HARNESS {harness_input(); return}
 	mp := rl.GetMousePosition()
-	mx, my := i32(math.floor(mp.x / k)), i32(math.floor(mp.y / k))
-	gin.pointer = {mx, my}
+	gin.pointer = {i32(math.floor(mp.x / k)), i32(math.floor(mp.y / k))}
 	gin.down = rl.IsMouseButtonDown(.LEFT)
 	gin.pressed = rl.IsMouseButtonPressed(.LEFT)
 	gin.released = rl.IsMouseButtonReleased(.LEFT)
 	gin.wheel = rl.GetMouseWheelMove()
+	gin.shift = rl.IsKeyDown(.LEFT_SHIFT) || rl.IsKeyDown(.RIGHT_SHIFT)
 	for g in GKEYS {if rl.IsKeyPressed(g.rl) || rl.IsKeyPressedRepeat(g.rl) {gin.keys += {g.g}}}
 	if rl.IsKeyPressed(.ENTER) || rl.IsKeyPressed(.KP_ENTER) {gin.keys += {.Enter}}
 	if rl.IsKeyPressed(.ESCAPE) {gin.keys += {.Escape}}
-	mu.input_mouse_move(ctx, mx, my)
-	if w := rl.GetMouseWheelMove(); w != 0 {mu.input_scroll(ctx, 0, i32(w * -12))}
-	buttons := [?]struct {
-		rl: rl.MouseButton,
-		mu: mu.Mouse,
-	}{{.LEFT, .LEFT}, {.RIGHT, .RIGHT}, {.MIDDLE, .MIDDLE}}
-	for b in buttons {
-		if rl.IsMouseButtonPressed(b.rl) {mu.input_mouse_down(ctx, mx, my, b.mu)}
-		if rl.IsMouseButtonReleased(b.rl) {mu.input_mouse_up(ctx, mx, my, b.mu)}
-	}
-	for k in KEYS {
-		if rl.IsKeyPressed(k.rl) || rl.IsKeyPressedRepeat(k.rl) {mu.input_key_down(ctx, k.mu)}
-		if rl.IsKeyReleased(k.rl) {mu.input_key_up(ctx, k.mu)}
-	}
 	buf: [512]u8
 	n := 0
 	for r := rl.GetCharPressed(); r != 0 && n < len(buf) - 4; r = rl.GetCharPressed() {
@@ -383,57 +323,28 @@ ui_input :: proc(ctx: ^mu.Context) {
 		copy(buf[n:], bytes[:w])
 		n += w
 	}
-	if n > 0 {
-		mu.input_text(ctx, string(buf[:n]))
-		gin_text(string(buf[:n]))
-	}
+	if n > 0 {gin_text(string(buf[:n]))}
 }
 
 to_rl_color :: proc(c: Color) -> rl.Color {return {c.r, c.g, c.b, c.a}}
 
-// microui's commands, then Clay's on top.
-ui_render :: proc(ctx: ^mu.Context, cmds: []clay.RenderCommand) {
+ui_render :: proc(cmds: []clay.RenderCommand) {
 	when HARNESS {harness_begin_render()}
 	rl.BeginDrawing()
 	defer rl.EndDrawing()
 	rl.ClearBackground(to_rl_color(COL_BG))
 	rl.BeginScissorMode(0, 0, rl.GetScreenWidth(), rl.GetScreenHeight())
 	defer rl.EndScissorMode()
-
-	cmd: ^mu.Command
-	for variant in mu.next_command_iterator(ctx, &cmd) {
-		switch c in variant {
-		case ^mu.Command_Text:
-			when HARNESS {harness_text_at(c.str, {c.pos.x, c.pos.y, text_w(face_of(c.font), c.str), LINE_H}, color_of(c.color))}
-			draw_text(face_of(c.font), c.str, c.pos.x, c.pos.y, color_of(c.color))
-		case ^mu.Command_Rect:
-			rl.DrawRectangleRec(urect(rect_of(c.rect)), to_rl_color(color_of(c.color)))
-		case ^mu.Command_Icon:
-			draw_icon_cmd(int(c.id), rect_of(c.rect), color_of(c.color))
-		case ^mu.Command_Clip:
-			rl.EndScissorMode()
-			r := urect(rect_of(c.rect))
-			rl.BeginScissorMode(i32(math.round(r.x)), i32(math.round(r.y)), i32(math.round(r.width)), i32(math.round(r.height)))
-		case ^mu.Command_Jump:
-			unreachable()
-		}
-	}
 	gui_render(cmds)
 }
 
-// Own types so drawing code doesn't depend on microui's.
+// Own types.
 Rect :: struct {
 	x, y, w, h: i32,
 }
 Color :: struct {
 	r, g, b, a: u8,
 }
-
-// Conversions at the microui boundary (same layout).
-mu_r :: proc(r: Rect) -> mu.Rect {return transmute(mu.Rect)r}
-mu_c :: proc(c: Color) -> mu.Color {return transmute(mu.Color)c}
-rect_of :: proc(r: mu.Rect) -> Rect {return transmute(Rect)r}
-color_of :: proc(c: mu.Color) -> Color {return transmute(Color)c}
 
 // ---- theme: Noita's palette (see .tmp/noita-style/STYLE.md) ----
 
@@ -466,43 +377,3 @@ COL_BLUE :: Color{66, 168, 226, 255}
 COL_SCROLL :: Color{121, 71, 56, 255}
 
 alpha :: proc(c: Color, a: u8) -> Color {return {c.r, c.g, c.b, a}}
-
-theme :: proc(ctx: ^mu.Context) {
-	st := ctx.style
-	st.spacing = 2
-	st.padding = 3
-	st.indent = 7
-	st.scrollbar_size = 4
-	st.thumb_size = 8
-	st.title_height = 15
-	st.size = {40, 15}
-	c := &st.colors
-	c[.TEXT] = mu_c(COL_TEXT)
-	c[.BORDER] = mu_c(COL_GRAY_LINE)
-	c[.WINDOW_BG] = mu_c(COL_BG)
-	c[.TITLE_BG] = mu_c(COL_BOX_FILL)
-	c[.TITLE_TEXT] = mu_c(COL_TEXT)
-	c[.PANEL_BG] = mu_c(COL_BOX_FILL)
-	c[.BUTTON] = mu_c(COL_BOX_FILL)
-	c[.BUTTON_HOVER] = mu_c(COL_BOX_FILL)
-	c[.BUTTON_FOCUS] = mu_c(COL_GOLD_FILL)
-	c[.BASE] = {0, 0, 0, 153}
-	c[.BASE_HOVER] = {0, 0, 0, 153}
-	c[.BASE_FOCUS] = {0, 0, 0, 153}
-	c[.SCROLL_BASE] = {0, 0, 0, 120}
-	c[.SCROLL_THUMB] = mu_c(COL_SCROLL)
-}
-
-draw_frame :: proc(ctx: ^mu.Context, mr: mu.Rect, id: mu.Color_Type) {
-	r := rect_of(mr)
-	c := color_of(ctx.style.colors[id])
-	#partial switch id {
-	case .WINDOW_BG:
-		if r.x == 0 && r.y == 0 {mu.draw_rect(ctx, mr, mu_c(c))} else {panel(ctx, .Panel, r)}
-	case .PANEL_BG: // NO_FRAME everywhere
-	case .BUTTON, .BUTTON_HOVER, .BUTTON_FOCUS: boxed(ctx, .Box, r, c, COL_GRAY_LINE)
-	case .BASE, .BASE_HOVER, .BASE_FOCUS: boxed(ctx, .Box, r, c, id == .BASE_FOCUS ? COL_GOLD_LINE : id == .BASE_HOVER ? COL_GRAY_HOT : COL_GRAY_LINE)
-	case .SCROLL_BASE, .SCROLL_THUMB: mu.draw_rect(ctx, mr, mu_c(c))
-	case: mu.draw_rect(ctx, mr, mu_c(c))
-	}
-}

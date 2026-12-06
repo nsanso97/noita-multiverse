@@ -158,7 +158,7 @@ The app never loses data without a warning. Every write to the live save happens
 
 ## Language and GUI library
 
-**Odin with raylib and microui**, both from Odin's vendor collection. A debug build takes about 0.5 s and a release build about 5 s; build time decided the choice. microui handles layout and widgets, raylib draws them and handles input.
+**Odin with raylib and Clay.** raylib comes from Odin's vendor collection; Clay (single-header C layout library, a git submodule in `vendor/clay`) lays out every screen. A debug build takes about 0.5 s and a release build about 5 s; build time decided the choice. Clay only produces rectangles, text and custom elements; our own renderer draws them through raylib in pixel units, and our own widgets handle input. microui was used until the Clay migration.
 
 The UI follows the OS display scale (per-monitor DPI on Windows, `Xft.dpi` under X11/XWayland); a UI scale setting (0 = auto) overrides it. The UI is drawn on a pixel grid like Noita's own: one layout unit is one pixel of the art, scaled by the integer `round(2 * scale)` with point filtering, so text and sprites are always crisp.
 

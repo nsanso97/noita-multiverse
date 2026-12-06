@@ -1,17 +1,12 @@
 package main
 
 import "core:strings"
-import mu "vendor:microui"
 import rl "vendor:raylib"
 
-// Pixel-art drawing on top of microui's Command_Icon: ids below 100 are microui's own icons,
-// then shapes (panels, boxes, slots), bitmaps (code-drawn icons) and sprites (Noita PNGs).
+// Pixel-art drawing: shapes (panels, boxes, slots), bitmaps (code-drawn icons) and sprites (Noita PNGs),
+// placed by paint.odin.
 // Nolla's art is loaded at runtime from the user's install and never stored in the repo;
 // without it every shape falls back to flat rectangles in the same palette.
-
-SHAPE_BASE :: 100
-BMP_BASE :: 200
-SPRITE_BASE :: 1000
 
 Shape :: enum {
 	Panel, // 9piece0: gold frame
@@ -84,15 +79,6 @@ sprite_size :: proc(i: int) -> (w, h: i32) {
 	return sprite_texs[i].width, sprite_texs[i].height
 }
 
-// A Noita sprite at 1:1 with its top-left at (x, y); false if it isn't available.
-sprite :: proc(ctx: ^mu.Context, path: string, x, y: i32, tint := COL_WHITE) -> bool {
-	i := sprite_idx(path)
-	if i < 0 {return false}
-	w, h := sprite_size(i)
-	mu.draw_icon(ctx, mu.Icon(SPRITE_BASE + i), {x, y, w, h}, mu_c(tint))
-	return true
-}
-
 // ---- bitmaps: code-drawn icons, '#' = pixel ----
 
 Bmp :: enum {
@@ -129,17 +115,6 @@ BMP := [Bmp][]string {
 
 bmp_size :: proc(b: Bmp) -> (w, h: i32) {return i32(len(BMP[b][0])), i32(len(BMP[b]))}
 
-// Drawn centred in the rect.
-bmp :: proc(ctx: ^mu.Context, b: Bmp, r: Rect, c: Color) {
-	mu.draw_icon(ctx, mu.Icon(BMP_BASE + int(b)), mu_r(r), mu_c(c))
-}
-
-// At (x, y), natural size.
-bmp_at :: proc(ctx: ^mu.Context, b: Bmp, x, y: i32, c: Color) {
-	w, h := bmp_size(b)
-	bmp(ctx, b, {x, y, w, h}, c)
-}
-
 draw_bmp :: proc(b: Bmp, r: Rect, c: Color) {
 	w, h := bmp_size(b)
 	x0, y0 := r.x + (r.w - w) / 2, r.y + (r.h - h) / 2
@@ -158,43 +133,6 @@ draw_bmp :: proc(b: Bmp, r: Rect, c: Color) {
 }
 
 // ---- shapes ----
-
-shape :: proc(ctx: ^mu.Context, s: Shape, r: Rect, c := COL_WHITE) {
-	mu.draw_icon(ctx, mu.Icon(SHAPE_BASE + int(s)), mu_r(r), mu_c(c))
-}
-
-// Flat box with cut corners: fill, then a 1px line.
-boxed :: proc(ctx: ^mu.Context, s: Shape, r: Rect, fill, line: Color) {
-	shape(ctx, s, r, fill)
-	shape(ctx, Shape(int(s) + 1), r, line)
-}
-
-panel :: proc(ctx: ^mu.Context, s: Shape, r: Rect) {shape(ctx, s, r)}
-
-// 1px outline (square corners).
-outline :: proc(ctx: ^mu.Context, r: Rect, c: Color) {
-	mu.draw_rect(ctx, {r.x, r.y, r.w, 1}, mu_c(c))
-	mu.draw_rect(ctx, {r.x, r.y + r.h - 1, r.w, 1}, mu_c(c))
-	mu.draw_rect(ctx, {r.x, r.y + 1, 1, r.h - 2}, mu_c(c))
-	mu.draw_rect(ctx, {r.x + r.w - 1, r.y + 1, 1, r.h - 2}, mu_c(c))
-}
-
-draw_icon_cmd :: proc(id: int, r: Rect, c: Color) {
-	switch {
-	case id >= SPRITE_BASE:
-		t := sprite_texs[id - SPRITE_BASE]
-		rl.DrawTexturePro(t, {0, 0, f32(t.width), f32(t.height)}, ufr(r.x, r.y, t.width, t.height), {}, 0, to_rl_color(c))
-	case id >= BMP_BASE: draw_bmp(Bmp(id - BMP_BASE), r, c)
-	case id >= SHAPE_BASE: draw_shape(Shape(id - SHAPE_BASE), r, c)
-	case:
-		#partial switch mu.Icon(id) {
-		case .CHECK: draw_bmp(.Check, r, c)
-		case .COLLAPSED: draw_bmp(.Arrow_R, r, c)
-		case .EXPANDED: draw_bmp(.Arrow_D, r, c)
-		case .CLOSE: draw_bmp(.X, r, c)
-		}
-	}
-}
 
 // 9-slice: `inset` source px per corner; stretched edges.
 nine :: proc(t: rl.Texture2D, inset: i32, d: Rect, tint: rl.Color) {

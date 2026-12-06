@@ -14,6 +14,9 @@ Paint_Kind :: enum u8 {
 	Bmp, // bitmap centred in the rect, c0
 	Sprite, // Noita sprite (index) at the rect's top-left, 1:1, tinted c0
 	Outline, // 1px square outline, c0
+	Row, // list row: fill c0, 2px shade strip c1, 1px outline c2 (if alpha)
+	Slot, // slot cell (18x18 body): `gold` frame, bg sprite `bg`, icon sprite `sprite` (-1: dots); `hot` adds the hover frame
+	Perk, // 16x16 perk: sprite (-1: dots), count `text` bottom right, `hot` adds an outline
 }
 
 Paint :: struct {
@@ -21,7 +24,11 @@ Paint :: struct {
 	shape:  Shape,
 	bmp:    Bmp,
 	sprite: int,
-	c0, c1: Color,
+	bg:     int,
+	gold:   bool,
+	hot:    bool,
+	text:   string,
+	c0, c1, c2: Color,
 }
 
 PAINT_MAX :: 512
@@ -50,10 +57,38 @@ paint_draw :: proc(ref: rawptr, r: Rect) {
 		draw_shape(Shape(int(p.shape) + 1), r, p.c1)
 	case .Bmp: draw_bmp(p.bmp, r, p.c0)
 	case .Sprite:
-		t := sprite_texs[p.sprite]
-		rl.DrawTexturePro(t, {0, 0, f32(t.width), f32(t.height)}, ufr(r.x, r.y, t.width, t.height), {}, 0, to_rl_color(p.c0))
+		sprite_at(p.sprite, r.x, r.y, p.c0)
 	case .Outline: outline_gl(r, p.c0)
+	case .Row:
+		rl.DrawRectangleRec(urect(r), to_rl_color(p.c0))
+		rl.DrawRectangleRec(ufr(r.x, r.y + r.h - 2, r.w, 2), to_rl_color(p.c1))
+		if p.c2.a > 0 {outline_gl(r, p.c2)}
+	case .Slot:
+		draw_shape(p.gold ? .Slot_Gold : .Slot, r, COL_WHITE)
+		if p.bg >= 0 {sprite_at(p.bg, r.x - 1, r.y - 1)}
+		icon :: proc(p: Paint, r: Rect, c: Color) {
+			if p.sprite >= 0 {sprite_at(p.sprite, r.x + 1, r.y + 1)} else {draw_bmp(.Dots, r, c)}
+		}
+		icon(p, r, COL_DIM)
+		if p.hot {
+			draw_shape(.Slot_Hover, r, COL_WHITE)
+			icon(p, r, COL_TEXT)
+		}
+	case .Perk:
+		if p.sprite >= 0 {sprite_at(p.sprite, r.x, r.y)} else {draw_bmp(.Dots, r, COL_DIM)}
+		if p.text != "" {
+			x := r.x + 16 - text_w(.Num, p.text)
+			y := noita_fonts ? r.y + 10 : r.y + 17 - LINE_H
+			draw_text(.Num, p.text, x, y, COL_WHITE)
+			when HARNESS {harness_text_at(p.text, {x, y, text_w(.Num, p.text), LINE_H}, COL_WHITE)}
+		}
+		if p.hot {outline_gl({r.x - 1, r.y - 1, 18, 18}, COL_GOLD_LINE)}
 	}
+}
+
+sprite_at :: proc(i: int, x, y: i32, tint := COL_WHITE) {
+	t := sprite_texs[i]
+	rl.DrawTexturePro(t, {0, 0, f32(t.width), f32(t.height)}, ufr(x, y, t.width, t.height), {}, 0, to_rl_color(tint))
 }
 
 // Noita sprite at its natural size; false if unavailable.
@@ -123,6 +158,8 @@ gui_render :: proc(cmds: []clay.RenderCommand) {
 			s := string(([^]u8)(d.stringContents.chars)[:d.stringContents.length])
 			f := d.fontId < u16(len(Face)) ? Face(d.fontId) : Face.Text
 			col := color_u8(d.textColor)
+			cur := depth > 0 ? stack[min(depth, CLIP_DEPTH) - 1] : full
+			if clip_intersect(r, cur).w <= 0 || clip_intersect(r, cur).h <= 0 {continue} // scrolled out
 			draw_text(f, s, r.x, r.y, col)
 			when HARNESS {harness_text_at(s, {r.x, r.y, text_w(f, s), LINE_H}, col)}
 		case .Custom:

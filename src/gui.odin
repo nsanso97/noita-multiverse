@@ -65,6 +65,8 @@ Input :: struct {
 	released:       bool,
 	wheel:          f32,
 	keys:           bit_set[Gkey],
+	shift:          bool, // held
+	prev:           [2]i32, // pointer last frame
 	text:           [256]u8,
 	text_len:       int,
 }
@@ -72,6 +74,7 @@ Input :: struct {
 gin: Input
 
 gin_begin_frame :: proc() {
+	gin.prev = gin.pointer
 	gin.pressed, gin.released, gin.wheel, gin.keys, gin.text_len = false, false, 0, {}, 0
 }
 
@@ -292,6 +295,16 @@ declaration :: proc(b: Box) -> clay.ElementDeclaration {
 // Container; children go in the calling scope: `if box(id, Box{...}) { ... }`. ID_ANON = auto id.
 @(deferred_in = box_end)
 box :: proc(i: Id, b: Box) -> bool {
+	box_open(i, b)
+	return true
+}
+
+box_end :: proc(_: Id, _: Box) {
+	clay._CloseElement()
+}
+
+// Open without the scope; pair with `box_close` (scroll_view).
+box_open :: proc(i: Id, b: Box) {
 	if i.id == 0 {
 		clay._OpenElement()
 	} else {
@@ -299,12 +312,9 @@ box :: proc(i: Id, b: Box) -> bool {
 		when HARNESS {harness_note_id(i)}
 	}
 	clay.ConfigureOpenElement(declaration(b))
-	return true
 }
 
-box_end :: proc(_: Id, _: Box) {
-	clay._CloseElement()
-}
+box_close :: proc() {clay._CloseElement()}
 
 // Text in a box fixed to our own text_w, so Clay's per-word rounding can't change widths.
 label :: proc(s: string, c: Color, f := Face.Text) {
