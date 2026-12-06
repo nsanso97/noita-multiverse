@@ -16,22 +16,12 @@ POLL_SECS :: 2.0
 
 Tab :: enum {
 	Runs,
-	Ew,
 	Settings,
 }
 
 TAB_LABELS := [Tab]string {
 	.Runs     = "Runs",
-	.Ew       = "EW",
 	.Settings = "Settings",
-}
-
-tab_kind :: proc(t: Tab) -> (Kind, bool) {
-	#partial switch t {
-	case .Runs: return .Run, true
-	case .Ew: return .Ew, true
-	}
-	return .Run, false
 }
 
 Action_Type :: enum {
@@ -42,15 +32,15 @@ Action_Type :: enum {
 	Play,
 	Rename,
 	Save, // move a Recent entry into Saves under a name
+	Stage, // the proxy wrote save_state/: stage it and attach it by seed
 }
 
 Action :: struct {
 	type:    Action_Type,
-	kind:    Kind,
 	name:    string,
 	entry:   Entry,
 	progress: bool, // load: only persistent/
-	found:    bool, // Quit_Save: the start check, not a Save & Quit
+	found:    bool, // Quit_Save, Stage: the start check
 	ew:      bool,
 	reset:   bool, // load: reset set pieces
 	stored:  bool, // delete: a stored save (asks first)
@@ -79,6 +69,7 @@ Job :: struct {
 	root:           string,
 	proxy:          string,
 	running:        Running,
+	ew:             bool, // the session was EW
 	loaded:         Loaded,
 	// outputs
 	result:         string,
@@ -87,8 +78,8 @@ Job :: struct {
 }
 
 Lists :: struct {
-	named:    [Kind][dynamic]Entry,
-	recent:   [Kind][dynamic]Entry,
+	named:  [dynamic]Entry,
+	recent: [dynamic]Entry,
 }
 
 Field :: struct {
@@ -106,7 +97,6 @@ App :: struct {
 	resolved_root:         string,
 	resolved_ew:           string,
 	tab:                   Tab,
-	recent_kind:           Kind,
 	selected:              string,
 	filter:                Field,
 	rename:                Field,
@@ -126,6 +116,10 @@ App :: struct {
 	quit_seen:             time.Time, // player.xml mtime last acted on (Noita writes it only on Save & Quit)
 	found_pending:         bool, // start check not done yet
 	quit_pending:          bool, // player.xml changed; copied once Noita has exited and no job runs
+	ew_session:            bool, // an EW connection was seen during this Noita session
+	ew_seen:               time.Time, // run_info_v2.bit mtime last acted on
+	start_stage:           bool, // stage a live save_state/ no entry holds, once the run copy is done
+	stage_pending:         bool, // run_info_v2.bit changed; staged once no job runs
 	job:                   ^Job,
 	log:                   [dynamic]string,
 	log_seen:              int,
@@ -171,10 +165,8 @@ refresh_lists :: proc(app: ^App) {
 	virtual.arena_free_all(&app.lists_arena)
 	context.allocator = virtual.arena_allocator(&app.lists_arena)
 	root := data_dir(app.settings)
-	for k in Kind {
-		app.lists.named[k] = list_entries(named_dir(root, k))
-		app.lists.recent[k] = list_entries(recent_dir(root, k))
-	}
+	app.lists.named = list_entries(named_dir(root))
+	app.lists.recent = list_entries(recent_dir(root))
 }
 
 form_load :: proc(app: ^App) {
@@ -202,6 +194,7 @@ form_apply :: proc(app: ^App) {
 	persist_settings(app)
 	app.state = load_state(data_dir(s^), heap)
 	resolve_paths(app)
+	app.ew_seen = ew_mtime(app)
 	load_game_data(app)
 	refresh_lists(app)
 	app_log(app, "Settings saved")
@@ -261,7 +254,8 @@ start_job :: proc(app: ^App, label: string, a: Action, lv: Live) {
 	j.root = strings.clone(data_dir(app.settings), ja)
 	j.proxy = strings.clone(app.settings.proxy_exe, ja)
 	j.running = app.running
-	l := app.state.loaded[kind_dir(a.kind)]
+	j.ew = app.ew_session
+	l := app.state.loaded[LOADED_KEY]
 	j.loaded = Loaded{strings.clone(l.name, ja), strings.clone(l.hash, ja)}
 	j.thread = thread.create_and_start_with_poly_data(j, run_job)
 	app.job = j
@@ -279,6 +273,8 @@ run_job :: proc(j: ^Job) {
 		j.err = job_load(j)
 	case .Quit_Save:
 		j.err = job_quit_save(j)
+	case .Stage:
+		j.err = job_stage(j)
 	}
 }
 
@@ -289,32 +285,49 @@ remove_all_err :: proc(p: string) -> Err {
 
 job_load :: proc(j: ^Job) -> Err {
 	a := j.action
-	if r := game_status(j.proxy); r.noita || r.proxy {return "Close Noita to load"}
-	msg := backup_to_recent(j.root, j.live, a.kind, j.loaded) or_return
+	if r := load_block_reason(game_status(j.proxy)); r != "" {return r}
+	msg := backup_to_recent(j.root, j.live, j.loaded, state = true) or_return
 	job_log(msg)
 	what := ""
 	if a.progress {
 		restore_progress(j.live, entry_data(a.entry)) or_return
 		what = " progress"
 	} else {
-		restore(j.live, a.kind, entry_data(a.entry)) or_return
+		restore(j.live, entry_data(a.entry)) or_return
 		if a.reset {
 			reset_set_pieces(j.live.save00) or_return
 			job_log("Reset set pieces")
 		}
 		j.new_loaded = Loaded{a.entry.name, a.entry.meta.hash}
 	}
-	j.result = fmt.aprintf("Loaded%s %s %q", what, kind_label(a.kind), a.entry.name)
+	j.result = fmt.aprintf("Loaded%s %q", what, a.entry.name)
 	return nil
 }
 
 job_quit_save :: proc(j: ^Job) -> Err {
 	if j.action.found {
-		j.result = found_on_start(j.root, j.live) or_return
+		j.result = found_on_start(j.root, j.live, j.ew) or_return
 		return nil
 	}
-	kind: Kind = j.running.proxy ? .Ew : .Run
-	j.result = backup_to_recent(j.root, j.live, kind, {}, label = "Save & Quit") or_return
+	j.result = backup_to_recent(j.root, j.live, {}, label = "Save & Quit", ew = j.ew) or_return
+	if j.ew { // the proxy may have written before this entry existed
+		if m := attach_pending(j.root) or_return; m != "" {j.result = fmt.aprintf("%s. %s", j.result, m)}
+	}
+	return nil
+}
+
+job_stage :: proc(j: ^Job) -> Err {
+	if j.action.found {
+		staged := stage_unknown(j.root, j.live.ew_state) or_return
+		if !staged {
+			j.result = "Start check: no new save_state"
+			return nil
+		}
+	} else {
+		stage_pending(j.root, j.live.ew_state) or_return
+	}
+	j.result = "Staged the proxy's save_state"
+	if m := attach_pending(j.root) or_return; m != "" {j.result = fmt.aprintf("%s. %s", j.result, m)}
 	return nil
 }
 
@@ -341,10 +354,12 @@ poll_job :: proc(app: ^App) {
 		// The swap rewrote player.xml; that is not a Save & Quit.
 		app.quit_seen = player_mtime(app)
 		app.quit_pending = false
+		app.ew_seen = ew_mtime(app) // the swap rewrote save_state/; that is not a proxy write
 	}
+	if j.action.type == .Quit_Save && !app.running.noita {set_ew_session(app, false)}
 	changed := false
 	if l, ok := j.new_loaded.?; ok {
-		app.state.loaded[strings.clone(kind_dir(j.action.kind), heap)] = Loaded{strings.clone(l.name, heap), strings.clone(l.hash, heap)}
+		app.state.loaded[strings.clone(LOADED_KEY, heap)] = Loaded{strings.clone(l.name, heap), strings.clone(l.hash, heap)}
 		changed = true
 	}
 	if changed {
@@ -364,7 +379,30 @@ poll_game :: proc(app: ^App) {
 	app.running = game_status(app.settings.proxy_exe)
 	if prev.noita != app.running.noita {
 		app_log(app, app.running.noita ? "Noita started" : "Noita exited")
+		if app.running.noita {set_ew_session(app, false)}
 		refresh_lists(app)
+	}
+	if app.running.noita && app.running.proxy && !app.ew_session {
+		for pid in pids_named(proxy_name(app.settings.proxy_exe)) {
+			if ew_connected(pid) {
+				set_ew_session(app, true)
+				app_log(app, "Entangled Worlds session detected")
+				break
+			}
+		}
+	}
+	// The proxy writes run_info_v2.bit last, so its mtime marks a new save_state/.
+	if t := ew_mtime(app); t != app.ew_seen {
+		app.ew_seen = t
+		if t != {} {app.stage_pending = true}
+	}
+	if app.start_stage && !app.running.proxy && !app.found_pending && !app.quit_pending && app.job == nil && app.resolved_ew != "" {
+		app.start_stage = false
+		run_action(app, {type = .Stage, found = true})
+	}
+	if app.stage_pending && app.job == nil && app.resolved_ew != "" {
+		app.stage_pending = false
+		run_action(app, {type = .Stage})
 	}
 	// Noita rewrites player.xml only on Save & Quit; copy once the game has exited.
 	if t := player_mtime(app); t != app.quit_seen {
@@ -381,6 +419,18 @@ poll_game :: proc(app: ^App) {
 	}
 }
 
+ew_mtime :: proc(app: ^App) -> time.Time {
+	if app.resolved_ew == "" {return {}}
+	fi, e := os.stat(join(app.resolved_ew, RUN_INFO), context.temp_allocator)
+	return e == nil ? fi.modification_time : {}
+}
+
+set_ew_session :: proc(app: ^App, on: bool) {
+	if app.ew_session == on {return}
+	app.ew_session = on
+	if err, bad := save_session(data_dir(app.settings), on).?; bad {app_log(app, fmt.tprintf("Error: saving session: %s", err))}
+}
+
 player_mtime :: proc(app: ^App) -> time.Time {
 	lv, ok := live(app)
 	if !ok {return {}}
@@ -388,7 +438,7 @@ player_mtime :: proc(app: ^App) -> time.Time {
 	return e == nil ? fi.modification_time : {}
 }
 
-can_load :: proc(app: ^App) -> bool {return !app.running.noita && !app.running.proxy}
+can_load :: proc(app: ^App) -> bool {return load_block_reason(app.running) == ""}
 
 // Route an action through a confirmation when it can lose something.
 request :: proc(app: ^App, a: Action) {
@@ -464,10 +514,14 @@ run_action :: proc(app: ^App, a: Action) {
 		refresh_lists(app)
 		return
 	case .Load:
-		if !can_load(app) {
-			app_log(app, "Error: Close Noita to load")
+		if r := load_block_reason(app.running); r != "" {
+			app_log(app, fmt.tprintf("Error: %s", r))
 			return
 		}
+	}
+	if a.type == .Stage {
+		start_job(app, "Staging", a, Live{"", app.resolved_ew})
+		return
 	}
 	lv, ok := live(app)
 	if !ok {
@@ -509,6 +563,7 @@ main :: proc() {
 	app := new(App)
 	app.settings = load_settings()
 	app.state = load_state(data_dir(app.settings), heap)
+	app.ew_session = load_session(data_dir(app.settings))
 	app.log = make([dynamic]string, heap)
 	app.open_sections = make(map[string]bool, heap)
 	app.details = make(map[string]^Detail, heap)
@@ -516,9 +571,12 @@ main :: proc() {
 	_ = virtual.arena_init_growing(&app.lists_arena)
 	resolve_paths(app)
 	load_game_data(app)
+	app.running = game_status(app.settings.proxy_exe) // so a running Noita isn't a new session
 	refresh_lists(app)
 	form_load(app)
 	app.quit_seen = player_mtime(app)
+	app.ew_seen = ew_mtime(app) // later changes are staged by the mtime watch
+	app.start_stage = true
 	app.found_pending = true
 	if lv, ok := live(app); ok {
 		app_log(app, fmt.tprintf("Save: %s", lv.save00))

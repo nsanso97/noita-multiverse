@@ -50,14 +50,6 @@ Row :: struct {
 	gap:   bool, // space above a header
 }
 
-short_kind :: proc(k: Kind) -> string {
-	switch k {
-	case .Run: return "run"
-	case .Ew: return "EW save"
-	}
-	return ""
-}
-
 // ---- text helpers ----
 
 tw :: proc(s: string) -> i32 {return text_w(.Text, s)}
@@ -110,7 +102,7 @@ display_name :: proc(e: ^Entry, src: Source) -> string {
 }
 
 load_action :: proc(e: ^Entry, src: Source) -> Action {
-	a := Action{type = .Load, kind = e.meta.kind, entry = e^}
+	a := Action{type = .Load, entry = e^}
 	switch src {
 	case .Stored:
 	case .Recent: a.entry.name = fmt.tprintf("backup %s", e.meta.created)
@@ -210,16 +202,16 @@ add_section :: proc(app: ^App, rows: ^[dynamic]Row, f, id, title: string, src: S
 	for e in shown {append(rows, Row{kind = .Item, e = e, src = src})}
 }
 
-build_rows :: proc(app: ^App, kind: Kind) -> []Row {
+build_rows :: proc(app: ^App) -> []Row {
 	rows := make([dynamic]Row, context.temp_allocator)
 	f := lower(field_str(&app.filter))
-	collect :: proc(es: []Entry, kind: Kind) -> []^Entry {
+	collect :: proc(es: []Entry) -> []^Entry {
 		out := make([dynamic]^Entry, context.temp_allocator)
-		for &e in es {if e.meta.kind == kind {append(&out, &e)}}
+		for &e in es {append(&out, &e)}
 		return out[:]
 	}
-	add_section(app, &rows, f, "recent", "Recent", .Recent, collect(app.lists.recent[kind][:], kind), true, first = true)
-	add_section(app, &rows, f, "stored", "Saves", .Stored, collect(app.lists.named[kind][:], kind), true, "Empty")
+	add_section(app, &rows, f, "recent", "Recent", .Recent, collect(app.lists.recent[:]), true, first = true)
+	add_section(app, &rows, f, "stored", "Saves", .Stored, collect(app.lists.named[:]), true, "Empty")
 	return rows[:]
 }
 
@@ -231,9 +223,9 @@ ui :: proc(app: ^App) -> (act: Action) {
 	if ui_modal && gui.focus != eid("confirm.name").id {gui.focus = 0}
 	tip_begin()
 
-	kind, is_kind := tab_kind(app.tab)
+	is_kind := app.tab == .Runs
 	rows: []Row
-	if is_kind {rows = build_rows(app, kind)}
+	if is_kind {rows = build_rows(app)}
 
 	if box(eid("main"), {w = sz_fixed(gui.w), h = sz_fixed(gui.h), dir = .Column, pad = pad_all(M), gap = G}) {
 		if a := header(app, busy); a.type != .None {act = a}
@@ -242,8 +234,8 @@ ui :: proc(app: ^App) -> (act: Action) {
 			bw := gui.w - 2 * M
 			lw := clamp(bw * 2 / 5, 170, 260)
 			if box(ID_ANON, {w = sz_grow(), h = sz_grow(), gap = G}) {
-				if a := list_pane(app, kind, lw, rows, typing); a.type != .None {act = a}
-				if a := detail_pane(app, kind, bw - lw - G, rows); a.type != .None {act = a}
+				if a := list_pane(app, lw, rows, typing); a.type != .None {act = a}
+				if a := detail_pane(app, bw - lw - G, rows); a.type != .None {act = a}
 			}
 		} else {
 			settings_tab(app)
@@ -372,8 +364,7 @@ section_el :: proc(id, title: string, count: int, open: bool) -> bool {
 	return it.clicked
 }
 
-list_pane :: proc(app: ^App, kind: Kind, lw: i32, rows: []Row, typing: bool) -> (act: Action) {
-	ew_missing := kind == .Ew && app.resolved_ew == ""
+list_pane :: proc(app: ^App, lw: i32, rows: []Row, typing: bool) -> (act: Action) {
 	_, have_live := live(app)
 	pane := Box{w = sz_fixed(lw), h = sz_grow(), dir = .Column, pad = pad_all(PAD), gap = SP4, paint = {kind = .Shape, shape = .Panel_Gray, c0 = COL_WHITE}}
 	if box(eid("list"), pane) {
@@ -420,11 +411,6 @@ list_pane :: proc(app: ^App, kind: Kind, lw: i32, rows: []Row, typing: bool) -> 
 			}
 		}
 		if scroll_view("rows", {w = sz_grow(), gap = SP1}, PAD) {
-			if ew_missing {
-				if box(ID_ANON, {w = sz_grow(), h = sz_fixed(2 * ROW_H), pad = {SP2, 0, SP2, 0}}) {
-					label(fit("Set the EW save_state folder in Settings", rw), COL_DIM)
-				}
-			}
 			for r in rows {
 				switch r.kind {
 				case .Header:
@@ -476,7 +462,7 @@ item_row :: proc(app: ^App, id: Id, rw: i32, row: Row) -> bool {
 
 BLEED :: 3 // the scroll view reaches this far past the content: room for the slot hover frame
 
-detail_pane :: proc(app: ^App, kind: Kind, w: i32, rows: []Row) -> (act: Action) {
+detail_pane :: proc(app: ^App, w: i32, rows: []Row) -> (act: Action) {
 	var_row: ^Row
 	for &r in rows {if r.kind == .Item && r.e.path == app.selected {var_row = &r}}
 	pane := Box{w = sz_grow(), h = sz_grow(), dir = .Column, paint = {kind = .Shape, shape = .Panel_Gray, c0 = COL_WHITE}}
@@ -524,11 +510,11 @@ detail_pane :: proc(app: ^App, kind: Kind, w: i32, rows: []Row) -> (act: Action)
 		ok := have_live && app.job == nil && can_load(app)
 		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(BTN_H), pad = {PAD, PAD, 0, 0}, gap = SP2}) {
 			if button_el("Load", "Load", btn_w("Load"), .Primary, ok) {act = load_action(e, src)}
-			if !can_load(app) && hover_el(eid("Load")) {tip_begin(); tip_text("Close Noita to load")}
+			if !can_load(app) && hover_el(eid("Load")) {tip_begin(); tip_text(load_block_reason(app.running))}
 			if src == .Stored {
-				if icon_el("Rename", .Pencil, .Normal, app.job == nil) {act = {type = .Rename, kind = e.meta.kind, entry = e^}}
+				if icon_el("Rename", .Pencil, .Normal, app.job == nil) {act = {type = .Rename, entry = e^}}
 			} else {
-				if icon_el("Save", .Save, .Normal, app.job == nil) {act = {type = .Save, kind = e.meta.kind, entry = e^}}
+				if icon_el("Save", .Save, .Normal, app.job == nil) {act = {type = .Save, entry = e^}}
 			}
 			spacer(0, 1)
 			if has_progress(e^) {
@@ -536,14 +522,14 @@ detail_pane :: proc(app: ^App, kind: Kind, w: i32, rows: []Row) -> (act: Action)
 					act = load_action(e, src)
 					act.progress = true
 				}
-				if !can_load(app) && hover_el(eid("Restore progress")) {tip_begin(); tip_text("Close Noita to load")}
+				if !can_load(app) && hover_el(eid("Restore progress")) {tip_begin(); tip_text(load_block_reason(app.running))}
 			}
 			if icon_el("More", .Dots, .Normal, app.job == nil) {app.more_open = true}
 		}
 		spacer(1, PAD)
 		if mr, found := element_rect(eid("More")); found {
 			more.valid, more.anchor = true, mr
-			more.act = {type = .Delete, kind = e.meta.kind, entry = e^, stored = src == .Stored}
+			more.act = {type = .Delete, entry = e^, stored = src == .Stored}
 		}
 		if app.more_open {tip_begin()}
 	}

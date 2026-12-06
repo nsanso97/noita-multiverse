@@ -68,8 +68,9 @@ Recent gets a copy of the live state (run + progress) in two cases:
 - **On every load**, the outgoing live state, with a note ("loaded from A, then played").
 
 - **On app start**, a clean Save & Quit run in `save00` (`player.xml` present, no crash-recovery marker) whose hash (run + progress) matches no Saves or Recent entry is copied. It has no `save_state/`. If Noita is running at start the check waits until it has exited; the Save & Quit poll's baseline is set at start so the two can't both fire, and the hash check keeps it to one entry. Mid-run (crash) states are not copied.
+- **On app start (EW):** if the live `save_state/` has `run_info_v2.bit` and its content hash matches neither an entry's attached `save_state/` nor the pending one, it is staged and associated like a proxy write. This runs after the start-up run copy, and waits until the proxy has exited if it's running.
 
-A copy is skipped when its content hash equals a stored save or the newest Recent entry (for example, you load run A and quit without playing). The hash covers run + progress + `save_state/`, so a progress-only change still produces an entry. A load's own swap is not taken as a Save & Quit.
+A copy is skipped when its content hash equals a stored save or the newest Recent entry (for example, you load run A and quit without playing). Each entry's `meta.json` keeps `run_hash` (run + progress), used for the "already stored" check, besides the full `hash`, which also covers `save_state/`. The hash covers run + progress + `save_state/`, so a progress-only change still produces an entry. A load's own swap is not taken as a Save & Quit.
 
 Recent keeps the last 32 entries (fixed, not a setting) and drops the oldest. Each entry records a timestamp and where it came from. The Save button moves an entry out of Recent into Saves, so it is no longer subject to the limit.
 
@@ -151,8 +152,9 @@ Layout inside it:
 ```
 noita-multiverse/
   runs/<name>/          stored entries: run, persistent/ (progress), optional save_state/
-  recent/               ring buffer, 32 entries, same layout
-  ew-pending/           staged proxy save_state/, one state, until it is attached
+  recent/<timestamp>/   ring buffer, 32 entries, same layout as stored entries
+  ew-pending/           save_state/ + pending.json (EW seed, content hash, time), one state, until attached
+  ew-session.json       whether the current Noita session is EW (kept across app restarts)
   state.json            last loaded save
 ```
 

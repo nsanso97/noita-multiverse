@@ -66,7 +66,7 @@ windows)
 		-nodefaultlib:libucrt -nodefaultlib:msvcrt \
 		libcmt.lib libvcruntime.lib ucrt.lib \
 		kernel32.lib user32.lib gdi32.lib winmm.lib shell32.lib ole32.lib \
-		advapi32.lib ntdll.lib synchronization.lib bcrypt.lib opengl32.lib icu.lib
+		advapi32.lib ntdll.lib synchronization.lib bcrypt.lib opengl32.lib icu.lib iphlpapi.lib
 	echo "built build/noita-multiverse.exe"
 	;;
 *)

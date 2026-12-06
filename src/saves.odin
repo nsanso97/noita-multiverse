@@ -12,27 +12,8 @@ PERSISTENT :: "persistent"
 STATS :: "stats"
 DATA :: "data"
 META :: "meta.json"
-
-Kind :: enum {
-	Run,
-	Ew,
-}
-
-kind_dir :: proc(k: Kind) -> string {
-	switch k {
-	case .Run: return "runs"
-	case .Ew: return "ew"
-	}
-	return ""
-}
-
-kind_label :: proc(k: Kind) -> string {
-	switch k {
-	case .Run: return "Run"
-	case .Ew: return "Entangled Worlds"
-	}
-	return ""
-}
+SAVE_STATE :: "save_state"
+LOADED_KEY :: "runs" // state.json key of the last loaded save
 
 // Where the live game state is.
 Live :: struct {
@@ -40,8 +21,8 @@ Live :: struct {
 	ew_state: string, // "" when unknown
 }
 
-// Top-level save00 entries that belong to the run: all but progress (persistent/) and stats.
-is_run :: proc(name: string) -> bool {return name != PERSISTENT && name != STATS}
+// Top-level entries that belong to the run: all but progress (persistent/), stats and save_state/.
+is_run :: proc(name: string) -> bool {return name != PERSISTENT && name != STATS && name != SAVE_STATE}
 
 run_items :: proc(live: Live, prefix: string) -> [dynamic]Item {
 	out: [dynamic]Item
@@ -53,44 +34,38 @@ run_items :: proc(live: Live, prefix: string) -> [dynamic]Item {
 	return out
 }
 
-// Run kind: the run plus persistent/ (progress), never stats/. EW: run + save_state/, no progress.
-live_items :: proc(live: Live, kind: Kind) -> (items: [dynamic]Item, err: Err) {
-	switch kind {
-	case .Run:
-		items = run_items(live, "")
-		if p := join(live.save00, PERSISTENT); os.exists(p) {append(&items, Item{PERSISTENT, p})}
-	case .Ew:
-		if live.ew_state == "" {return nil, "Entangled Worlds save_state path not set"}
-		items = run_items(live, "run")
-		append(&items, ..children(live.ew_state, "save_state")[:])
-	}
+// The run plus persistent/ (progress), never stats/. `state`: also the proxy's save_state/ when it has files.
+live_items :: proc(live: Live, state: bool) -> (items: [dynamic]Item, err: Err) {
+	items = run_items(live, "")
+	if p := join(live.save00, PERSISTENT); os.exists(p) {append(&items, Item{PERSISTENT, p})}
+	if state && live_has_state(live) {append(&items, Item{SAVE_STATE, live.ew_state})}
 	return
 }
+
+live_has_state :: proc(live: Live) -> bool {return live.ew_state != "" && len(children(live.ew_state, "")) > 0}
 
 // A deleted run (death, "Nah. Destroy it") leaves no player.xml; a new run has none
 // until its first Save & Quit, but gets the autosave marker within 3 min.
 has_run :: proc(live: Live) -> bool {return os.exists(join(live.save00, "player.xml")) || mid_run(live.save00)}
 
-live_is_empty :: proc(live: Live, kind: Kind) -> bool {return !has_run(live)}
-
-live_hash :: proc(live: Live, kind: Kind) -> (hash: string, err: Err) {
-	items := live_items(live, kind) or_return
+live_hash :: proc(live: Live, state: bool) -> (hash: string, err: Err) {
+	items := live_items(live, state) or_return
 	return hash_items(items[:])
 }
 
-// Write `data` (a stored save's data dir) into the live state. A run load keeps the live persistent/.
-restore :: proc(live: Live, kind: Kind, data: string) -> Err {
-	switch kind {
-	case .Run:
-		incoming: [dynamic]Item
-		for it in children(data, "") {if is_run(it.rel) {append(&incoming, it)}}
-		return restore_save00(live, false, incoming[:])
-	case .Ew:
-		if live.ew_state == "" {return "Entangled Worlds save_state path not set"}
-		restore_save00(live, false, children(join(data, "run"), "")[:]) or_return
+// Write `data` (a stored save's data dir) into the live state: the run, and save_state/ if the entry
+// has one, else an empty live save_state/. A run load keeps the live persistent/.
+restore :: proc(live: Live, data: string) -> Err {
+	has := os.exists(join(data, SAVE_STATE))
+	if has && live.ew_state == "" {return "Entangled Worlds save_state path not set"}
+	incoming: [dynamic]Item
+	for it in children(data, "") {if is_run(it.rel) {append(&incoming, it)}}
+	restore_save00(live, false, incoming[:]) or_return
+	if live.ew_state != "" && (has || os.exists(live.ew_state)) {
 		tmp := sibling(live.ew_state, "mv-new")
 		fresh_dir(tmp) or_return
-		copy_items(children(join(data, "save_state"), "")[:], tmp) or_return
+		if has {copy_items(children(join(data, SAVE_STATE), "")[:], tmp) or_return}
+		mkdir_all(dir_of(live.ew_state)) or_return
 		return swap_in(live.ew_state, tmp)
 	}
 	return nil
@@ -101,7 +76,7 @@ restore_progress :: proc(live: Live, data: string) -> Err {
 	return restore_save00(live, true, {Item{PERSISTENT, join(data, PERSISTENT)}})
 }
 
-has_progress :: proc(e: Entry) -> bool {return e.meta.kind == .Run && os.exists(join(entry_data(e), PERSISTENT))}
+has_progress :: proc(e: Entry) -> bool {return os.exists(join(entry_data(e), PERSISTENT))}
 
 // Build a new save00 from the live entries we keep plus `incoming`, then swap it in.
 restore_save00 :: proc(live: Live, progress: bool, incoming: []Item) -> Err {
@@ -118,12 +93,17 @@ restore_save00 :: proc(live: Live, progress: bool, incoming: []Item) -> Err {
 }
 
 Meta :: struct {
-	kind:    Kind,
-	created: string,
-	hash:    string,
-	note:    string,
-	run:     string, // run start stamp
-	mid_run: bool, // resumes via Noita's "autosave found" Restore
+	created:  string,
+	hash:     string, // run + progress + save_state/
+	run_hash: string, // run + progress; "" in old entries (then hash)
+	note:     string,
+	run:      string, // run start stamp
+	mid_run:  bool, // resumes via Noita's "autosave found" Restore
+	ew:       bool, // from an EW session
+	seed:     u32, // Noita world seed, valid if has_seed
+	has_seed: bool,
+	ew_seed:  u64, // seed in the attached save_state/ (debugging)
+	state_hash: string, // content hash of the attached save_state/
 }
 
 Entry :: struct {
@@ -134,8 +114,13 @@ Entry :: struct {
 
 entry_data :: proc(e: Entry) -> string {return join(e.path, DATA)}
 
-named_dir :: proc(root: string, k: Kind) -> string {return join(root, kind_dir(k))}
-recent_dir :: proc(root: string, k: Kind) -> string {return join(root, "recent", kind_dir(k))}
+has_state :: proc(e: Entry) -> bool {return os.exists(join(entry_data(e), SAVE_STATE))}
+
+// What dedupe compares: the full hash when save_state/ counts, else run + progress.
+entry_key :: proc(m: Meta, state: bool) -> string {return state || m.run_hash == "" ? m.hash : m.run_hash}
+
+named_dir :: proc(root: string) -> string {return join(root, "runs")}
+recent_dir :: proc(root: string) -> string {return join(root, "recent")}
 
 // Set once at startup; stays 0 (UTC) when the zone can't be read.
 local_offset: time.Duration
@@ -179,86 +164,131 @@ list_entries :: proc(dir: string) -> [dynamic]Entry {
 	return out
 }
 
-// Copy the live state into `dest`, replacing it only once the copy is complete.
-// `check`: the game may be writing; retry until the resume files hold still.
-capture :: proc(live: Live, kind: Kind, dest: string, check: bool, note: string) -> (meta: Meta, err: Err) {
-	RETRIES :: 3
-	tmp := sibling(dest, "mv-new")
-	data := join(tmp, DATA)
+RETRIES :: 3
+
+// Copy `items` into `dst`, replacing it. With `watch`, retry until the files it selects hold still.
+stable_copy :: proc(items: []Item, dst: string, watch: proc(key: string) -> bool) -> Err {
+	pick :: proc(refs: []File_Ref, watch: proc(key: string) -> bool) -> [dynamic]File_Ref {
+		out: [dynamic]File_Ref
+		for r in refs {if watch(r.key) {append(&out, r)}}
+		return out
+	}
 	for attempt in 0 ..= RETRIES {
-		fresh_dir(tmp) or_return
-		items := live_items(live, kind) or_return
-		before := files_of(items[:]) or_return
-		cerr := copy_items(items[:], data)
-		after, aerr := files_of(items[:])
-		if cerr == nil && aerr == nil && (!check || fingerprints_equal(resume_refs(kind, before[:])[:], resume_refs(kind, after[:])[:])) {break}
+		fresh_dir(dst) or_return
+		before := files_of(items) or_return
+		cerr := copy_items(items, dst)
+		after, aerr := files_of(items)
+		if cerr == nil && aerr == nil && (watch == nil || fingerprints_equal(pick(before[:], watch)[:], pick(after[:], watch)[:])) {return nil}
 		if attempt == RETRIES {
-			os.remove_all(tmp)
-			return {}, cerr != nil ? cerr : "save kept changing during copy"
+			os.remove_all(dst)
+			return cerr != nil ? cerr : aerr != nil ? aerr : "save kept changing during copy"
 		}
 		time.sleep(3 * time.Second)
 	}
-	meta = Meta{kind = kind, created = now_str(), note = note}
-	meta.hash = hash_items(children(data, "")[:]) or_return
-	meta.run = run_id(run_root(data, kind))
-	meta.mid_run = mid_run(run_root(data, kind))
-	save_json(join(tmp, META), meta) or_return
-	return meta, swap_in(dest, tmp)
+	return nil
 }
 
-resume_refs :: proc(kind: Kind, refs: []File_Ref) -> [dynamic]File_Ref {
-	out: [dynamic]File_Ref
-	for r in refs {if is_resume_file(kind, r.key) {append(&out, r)}}
-	return out
+watch_all :: proc(key: string) -> bool {return true}
+
+// Noita's world seed from the run's stats file (kept in the live stats/, not in entries).
+read_world_seed :: proc(save00, run: string) -> (seed: u32, ok: bool) {
+	if run == "unknown" {return}
+	d, e := os.read_entire_file(join(save00, STATS, "sessions", strings.concatenate({run, "_stats.xml"})), context.temp_allocator)
+	if e != nil {return}
+	sr := xml_parse(string(d))
+	if sr == nil {return}
+	st := xchild(sr, "stats")
+	if st == nil {return}
+	v, vok := strconv.parse_u64(xa(st, "world_seed"))
+	if !vok || v == 0 || v > u64(max(u32)) {return}
+	return u32(v), true
+}
+
+// Hashes of an entry's data: with save_state/, and run + progress alone.
+data_hashes :: proc(data: string) -> (hash, run_hash: string, err: Err) {
+	all := children(data, "")
+	hash = hash_items(all[:]) or_return
+	run: [dynamic]Item
+	for it in all {if it.rel != SAVE_STATE {append(&run, it)}}
+	run_hash = len(run) == len(all) ? hash : hash_items(run[:]) or_return
+	return
+}
+
+// Copy the live state into `dest`, replacing it only once the copy is complete.
+// `check`: the game may be writing; retry until the resume files hold still.
+// `state`: include the live save_state/ (a load's backup); a Save & Quit copy never does.
+capture :: proc(live: Live, dest: string, check: bool, note: string, ew := false, state := false) -> (meta: Meta, err: Err) {
+	tmp := sibling(dest, "mv-new")
+	data := join(tmp, DATA)
+	items := live_items(live, state) or_return
+	if e := stable_copy(items[:], data, check ? is_resume_file : nil); e != nil {
+		os.remove_all(tmp)
+		return {}, e
+	}
+	meta = Meta{created = now_str(), note = note}
+	meta.hash, meta.run_hash = data_hashes(data) or_return
+	meta.run = run_id(data)
+	meta.mid_run = mid_run(data)
+	meta.seed, meta.has_seed = read_world_seed(live.save00, meta.run)
+	if os.exists(join(data, SAVE_STATE)) {
+		meta.ew = true
+		meta.ew_seed, _ = ew_read_seed(join(data, SAVE_STATE, RUN_INFO))
+		meta.state_hash = hash_items(children(join(data, SAVE_STATE), "")[:]) or_return
+	}
+	meta.ew ||= ew
+	save_json(join(tmp, META), meta) or_return
+	return meta, swap_in(dest, tmp)
 }
 
 // Move a Recent entry into the named saves under `name`.
 save_from_recent :: proc(root: string, e: Entry, name: string) -> Err {
 	n := strings.trim_space(name)
 	if !valid_name(n) {return fmt.aprintf("invalid name: %q", n)}
-	dest := join(named_dir(root, e.meta.kind), n)
+	dest := join(named_dir(root), n)
 	if os.exists(dest) {return fmt.aprintf("a save named %q already exists", n)}
-	mkdir_all(named_dir(root, e.meta.kind)) or_return
+	mkdir_all(named_dir(root)) or_return
 	if er := os.rename(e.path, dest); er != nil {return os_err("rename", e.path, er)}
 	return nil
 }
 
-RECENT_LIMIT :: 32 // entries kept per kind
+RECENT_LIMIT :: 32 // entries kept
 
 // Back up the live state to Recent unless it is empty or already stored unchanged.
-backup_to_recent :: proc(root: string, live: Live, kind: Kind, loaded: Loaded, limit := RECENT_LIMIT, label := "") -> (msg: string, err: Err) {
-	if live_is_empty(live, kind) {return "Live state empty, no backup needed", nil}
-	hash := live_hash(live, kind) or_return
-	for e in list_entries(named_dir(root, kind)) {
-		if e.meta.hash == hash {return fmt.aprintf("Live state unchanged from %q, no backup needed", e.name), nil}
+// `ew`: the session was EW. `state`: a load's backup, which includes the live save_state/ if it has files.
+backup_to_recent :: proc(root: string, live: Live, loaded: Loaded, limit := RECENT_LIMIT, label := "", ew := false, state := false) -> (msg: string, err: Err) {
+	if !has_run(live) {return "Live state empty, no backup needed", nil}
+	with := state && live_has_state(live)
+	hash := live_hash(live, with) or_return
+	for e in list_entries(named_dir(root)) {
+		if entry_key(e.meta, with) == hash {return fmt.aprintf("Live state unchanged from %q, no backup needed", e.name), nil}
 	}
-	dir := recent_dir(root, kind)
+	dir := recent_dir(root)
 	recent := list_entries(dir)
-	if len(recent) > 0 && recent[0].meta.hash == hash {return "Live state already in Recent", nil}
+	if len(recent) > 0 && entry_key(recent[0].meta, with) == hash {return "Live state already in Recent", nil}
 	note := label
 	if loaded.name != "" {
 		note = loaded.hash == hash ? fmt.aprintf("loaded from %s", loaded.name) : fmt.aprintf("loaded from %s, then played", loaded.name)
 	}
 	mkdir_all(dir) or_return
 	stamp := unique_stamp(dir)
-	capture(live, kind, join(dir, stamp), false, note) or_return
+	capture(live, join(dir, stamp), false, note, ew, with) or_return
 	prune_recent(list_entries(dir)[:], max(limit, 1))
-	return fmt.aprintf("Backed up live %s to Recent (%s)", kind_label(kind), stamp), nil
+	return fmt.aprintf("Backed up live run to Recent (%s)", stamp), nil
 }
 
 // On app start: copy a clean Save & Quit run (not mid-run) that no stored entry holds yet to Recent.
-found_on_start :: proc(root: string, live: Live) -> (msg: string, err: Err) {
+found_on_start :: proc(root: string, live: Live, ew := false) -> (msg: string, err: Err) {
 	if !os.exists(join(live.save00, "player.xml")) || mid_run(live.save00) {return "Start check: no clean run in save00", nil}
-	hash := live_hash(live, .Run) or_return
-	for dir in ([]string{named_dir(root, .Run), recent_dir(root, .Run)}) {
+	hash := live_hash(live, false) or_return
+	for dir in ([]string{named_dir(root), recent_dir(root)}) {
 		for e in list_entries(dir) {
-			if e.meta.hash == hash {return fmt.aprintf("Start check: live run already stored as %q", e.name), nil}
+			if entry_key(e.meta, false) == hash {return fmt.aprintf("Start check: live run already stored as %q", e.name), nil}
 		}
 	}
-	dir := recent_dir(root, .Run)
+	dir := recent_dir(root)
 	mkdir_all(dir) or_return
 	stamp := unique_stamp(dir)
-	capture(live, .Run, join(dir, stamp), false, "") or_return
+	capture(live, join(dir, stamp), false, "", ew) or_return
 	prune_recent(list_entries(dir)[:], RECENT_LIMIT)
 	return fmt.aprintf("Found a run on start, copied to Recent (%s)", stamp), nil
 }

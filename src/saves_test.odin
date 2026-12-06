@@ -55,9 +55,9 @@ set_run :: proc(f: Fx, tag: string) {
 }
 
 // Test helper: capture the live state as a named save.
-save_named :: proc(root: string, live: Live, kind: Kind, name: string, check: bool) -> (meta: Meta, err: Err) {
-	mkdir_all(named_dir(root, kind)) or_return
-	return capture(live, kind, join(named_dir(root, kind), name), check, "")
+save_named :: proc(root: string, live: Live, name: string, check: bool) -> (meta: Meta, err: Err) {
+	mkdir_all(named_dir(root)) or_return
+	return capture(live, join(named_dir(root), name), check, "")
 }
 
 @(test)
@@ -67,11 +67,11 @@ run_roundtrip_keeps_progress_and_stats :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(arena)
 	f := fx("run")
 	defer os.remove_all(f.root)
-	meta, err := save_named(f.store, f.live, .Run, "a", false)
+	meta, err := save_named(f.store, f.live, "a", false)
 	testing.expect_value(t, err, nil)
-	h, _ := live_hash(f.live, .Run)
+	h, _ := live_hash(f.live, false)
 	testing.expect_value(t, meta.hash, h)
-	data := join(named_dir(f.store, .Run), "a", DATA)
+	data := join(named_dir(f.store), "a", DATA)
 	testing.expect(t, os.exists(join(data, "mod_config.xml")))
 	testing.expect_value(t, read(join(data, PERSISTENT, "flags", "f1")), "unlock A")
 	testing.expect(t, !os.exists(join(data, STATS)))
@@ -79,8 +79,8 @@ run_roundtrip_keeps_progress_and_stats :: proc(t: ^testing.T) {
 	set_run(f, "B")
 	put(join(f.live.save00, "persistent", "flags", "f1"), "unlock B")
 	put(join(f.live.save00, "stats", "s"), "stats B")
-	e := list_entries(named_dir(f.store, .Run))[0]
-	testing.expect_value(t, restore(f.live, .Run, entry_data(e)), nil)
+	e := list_entries(named_dir(f.store))[0]
+	testing.expect_value(t, restore(f.live, entry_data(e)), nil)
 
 	s := f.live.save00
 	testing.expect_value(t, read(join(s, "player.xml")), "player A")
@@ -99,13 +99,13 @@ progress_restore_keeps_run_and_stats :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(arena)
 	f := fx("prog")
 	defer os.remove_all(f.root)
-	_, err := save_named(f.store, f.live, .Run, "u", false)
+	_, err := save_named(f.store, f.live, "u", false)
 	testing.expect_value(t, err, nil)
 	set_run(f, "B")
 	put(join(f.live.save00, "persistent", "flags", "f1"), "unlock B")
 	put(join(f.live.save00, "persistent", "flags", "f2"), "extra")
 	put(join(f.live.save00, "stats", "s"), "stats B")
-	e := list_entries(named_dir(f.store, .Run))[0]
+	e := list_entries(named_dir(f.store))[0]
 	testing.expect(t, has_progress(e))
 	testing.expect_value(t, restore_progress(f.live, entry_data(e)), nil)
 	s := f.live.save00
@@ -122,13 +122,13 @@ unlock_only_change_makes_new_recent_entry :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(arena)
 	f := fx("unlrec")
 	defer os.remove_all(f.root)
-	_, err := backup_to_recent(f.store, f.live, .Run, {}, label = "Save & Quit")
+	_, err := backup_to_recent(f.store, f.live, {}, label = "Save & Quit")
 	testing.expect_value(t, err, nil)
-	_, err = backup_to_recent(f.store, f.live, .Run, {}, label = "Save & Quit")
-	testing.expect_value(t, len(list_entries(recent_dir(f.store, .Run))), 1) // unchanged: skipped
+	_, err = backup_to_recent(f.store, f.live, {}, label = "Save & Quit")
+	testing.expect_value(t, len(list_entries(recent_dir(f.store))), 1) // unchanged: skipped
 	put(join(f.live.save00, "persistent", "flags", "f2"), "new")
-	_, err = backup_to_recent(f.store, f.live, .Run, {}, label = "Save & Quit")
-	rec := list_entries(recent_dir(f.store, .Run))
+	_, err = backup_to_recent(f.store, f.live, {}, label = "Save & Quit")
+	rec := list_entries(recent_dir(f.store))
 	testing.expect_value(t, len(rec), 2)
 	testing.expect_value(t, rec[0].meta.note, "Save & Quit")
 }
@@ -140,33 +140,12 @@ save_from_recent_moves_entry :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(arena)
 	f := fx("mv")
 	defer os.remove_all(f.root)
-	backup_to_recent(f.store, f.live, .Run, {})
-	e := list_entries(recent_dir(f.store, .Run))[0]
+	backup_to_recent(f.store, f.live, {})
+	e := list_entries(recent_dir(f.store))[0]
 	testing.expect(t, save_from_recent(f.store, e, "../x") != nil)
 	testing.expect_value(t, save_from_recent(f.store, e, "keep"), nil)
-	testing.expect_value(t, len(list_entries(recent_dir(f.store, .Run))), 0)
-	testing.expect_value(t, read(join(entry_data(list_entries(named_dir(f.store, .Run))[0]), "player.xml")), "player A")
-}
-
-@(test)
-ew_roundtrip_restores_state_and_run :: proc(t: ^testing.T) {
-	arena := new_arena()
-	defer drop_arena(arena)
-	context.allocator = virtual.arena_allocator(arena)
-	f := fx("ew")
-	defer os.remove_all(f.root)
-	_, err := save_named(f.store, f.live, .Ew, "e", false)
-	testing.expect_value(t, err, nil)
-	data := join(named_dir(f.store, .Ew), "e", DATA)
-	testing.expect(t, os.exists(join(data, "run", "player.xml")))
-	testing.expect(t, os.exists(join(data, "save_state", "state.bin")))
-	set_run(f, "B")
-	put(join(f.live.ew_state, "state.bin"), "ew B")
-	e := list_entries(named_dir(f.store, .Ew))[0]
-	testing.expect_value(t, restore(f.live, .Ew, entry_data(e)), nil)
-	testing.expect_value(t, read(join(f.live.ew_state, "state.bin")), "ew A")
-	testing.expect_value(t, read(join(f.live.save00, "player.xml")), "player A")
-	testing.expect_value(t, read(join(f.live.save00, "persistent", "flags", "f1")), "unlock A")
+	testing.expect_value(t, len(list_entries(recent_dir(f.store))), 0)
+	testing.expect_value(t, read(join(entry_data(list_entries(named_dir(f.store))[0]), "player.xml")), "player A")
 }
 
 @(test)
@@ -176,26 +155,26 @@ recent_skips_known_and_trims :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(arena)
 	f := fx("rec")
 	defer os.remove_all(f.root)
-	save_named(f.store, f.live, .Run, "a", false)
-	msg, err := backup_to_recent(f.store, f.live, .Run, {}, 2)
+	save_named(f.store, f.live, "a", false)
+	msg, err := backup_to_recent(f.store, f.live, {}, 2)
 	testing.expect_value(t, err, nil)
 	testing.expectf(t, strings.contains(msg, "unchanged"), "msg: %s", msg)
-	testing.expect_value(t, len(list_entries(recent_dir(f.store, .Run))), 0)
+	testing.expect_value(t, len(list_entries(recent_dir(f.store))), 0)
 
-	h, _ := live_hash(f.live, .Run)
+	h, _ := live_hash(f.live, false)
 	loaded := Loaded{"a", h}
 	for i in 0 ..< 3 {
 		set_run(f, fmt.aprintf("R%d", i))
-		_, err = backup_to_recent(f.store, f.live, .Run, loaded, 2)
+		_, err = backup_to_recent(f.store, f.live, loaded, 2)
 		testing.expect_value(t, err, nil)
 	}
-	rec := list_entries(recent_dir(f.store, .Run))
+	rec := list_entries(recent_dir(f.store))
 	testing.expect_value(t, len(rec), 2)
 	testing.expect_value(t, rec[0].meta.note, "loaded from a, then played")
 	testing.expect_value(t, read(join(entry_data(rec[0]), "player.xml")), "player R2")
 
 	os.remove(join(f.live.save00, "player.xml"))
-	msg, _ = backup_to_recent(f.store, f.live, .Run, {}, 2)
+	msg, _ = backup_to_recent(f.store, f.live, {}, 2)
 	testing.expectf(t, strings.contains(msg, "empty"), "msg: %s", msg)
 }
 
@@ -211,10 +190,10 @@ names_are_validated :: proc(t: ^testing.T) {
 	f := fx("names")
 	defer os.remove_all(f.root)
 	for _ in 0 ..< 2 {
-		set_run(f, fmt.aprintf("%d", len(list_entries(recent_dir(f.store, .Run)))))
-		backup_to_recent(f.store, f.live, .Run, {})
+		set_run(f, fmt.aprintf("%d", len(list_entries(recent_dir(f.store)))))
+		backup_to_recent(f.store, f.live, {})
 	}
-	rec := list_entries(recent_dir(f.store, .Run))
+	rec := list_entries(recent_dir(f.store))
 	testing.expect_value(t, len(rec), 2)
 	testing.expect(t, save_from_recent(f.store, rec[0], "../x") != nil)
 	testing.expect_value(t, save_from_recent(f.store, rec[0], "dup"), nil)
@@ -258,7 +237,8 @@ old_recent_limit_ignored :: proc(t: ^testing.T) {
 	arena := new_arena()
 	defer drop_arena(arena)
 	context.allocator = virtual.arena_allocator(arena)
-	dir := fmt.aprintf(".tmp/test-settings-%d", os.get_pid())
+	tmp, _ := os.temp_directory(context.allocator) // not a shared relative parent: parallel tests raced creating it
+	dir := join(tmp, fmt.aprintf("nmv-test-settings-%d", os.get_pid()))
 	defer os.remove_all(dir)
 	path := join(dir, "settings.json")
 	put(path, `{"autosave": false, "recent_limit": 5, "ui_scale": 2}`)
@@ -283,7 +263,8 @@ missing_ui_scale_is_auto :: proc(t: ^testing.T) {
 	arena := new_arena()
 	defer drop_arena(arena)
 	context.allocator = virtual.arena_allocator(arena)
-	dir := fmt.aprintf(".tmp/test-settings2-%d", os.get_pid())
+	tmp, _ := os.temp_directory(context.allocator)
+	dir := join(tmp, fmt.aprintf("nmv-test-settings2-%d", os.get_pid()))
 	defer os.remove_all(dir)
 	path := join(dir, "settings.json")
 	put(path, `{"autosave": false}`)
@@ -299,7 +280,7 @@ found_on_start_copies_only_new_clean_runs :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(arena)
 	f := fx("found")
 	defer os.remove_all(f.root)
-	rdir := recent_dir(f.store, .Run)
+	rdir := recent_dir(f.store)
 	msg, err := found_on_start(f.store, f.live)
 	testing.expect_value(t, err, nil)
 	testing.expectf(t, strings.contains(msg, "copied"), "msg: %s", msg)

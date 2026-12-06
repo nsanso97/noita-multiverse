@@ -32,7 +32,7 @@ detail_for :: proc(app: ^App, e: ^Entry) -> ^Detail {
 	context.allocator = heap // the ^Thread outlives the frame's temp allocator
 	d := new(Detail, heap)
 	_ = virtual.arena_init_growing(&d.arena)
-	d.dir = strings.clone(run_root(entry_data(e^), e.meta.kind), virtual.arena_allocator(&d.arena))
+	d.dir = strings.clone(entry_data(e^), virtual.arena_allocator(&d.arena))
 	d.gd = app.gd
 	d.thread = thread.create_and_start_with_poly_data(d, proc(d: ^Detail) {
 		context.allocator = virtual.arena_allocator(&d.arena)

@@ -24,22 +24,12 @@ reset_set_pieces :: proc(save00: string) -> Err {
 	return nil
 }
 
-// save00-like dir of a stored save's data.
-run_root :: proc(data: string, kind: Kind) -> string {return kind == .Ew ? join(data, "run") : data}
-
 mid_run :: proc(save00: string) -> bool {return os.exists(join(save00, "world", AUTOSAVE_MARKER))}
 
 // Files Noita resumes from. World chunks stream to disk constantly and Noita tolerates
 // them being newer, so copies taken during play only require these to hold still.
-is_resume_file :: proc(kind: Kind, key: string) -> bool {
-	k := key
-	switch kind {
-	case .Ew:
-		if strings.has_prefix(k, "save_state/") {return true}
-		k = strings.trim_prefix(k, "run/")
-	case .Run:
-	}
-	return k == "player.xml" || k == "world_state.xml" || strings.has_prefix(k, "world/.autosave")
+is_resume_file :: proc(key: string) -> bool {
+	return key == "player.xml" || key == "world_state.xml" || strings.has_prefix(key, "world/.autosave")
 }
 
 // Run start stamp ("20261205-214455") from world_state's session_stat_file. Mid-run the
