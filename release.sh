@@ -43,8 +43,8 @@ OUT=build/release
 NAME=noita-multiverse-$VERSION
 rm -rf $OUT
 mkdir -p $OUT/linux/$NAME $OUT/win/$NAME
-cp build/noita-multiverse README.md $OUT/linux/$NAME/
-cp build/noita-multiverse.exe README.md $OUT/win/$NAME/
+cp build/noita-multiverse README.md LICENSE assets/*-OFL.txt $OUT/linux/$NAME/
+cp build/noita-multiverse.exe README.md LICENSE assets/*-OFL.txt $OUT/win/$NAME/
 LIN=$NAME-linux-x86_64.tar.gz
 WIN=$NAME-windows-x86_64.zip
 tar -C $OUT/linux -czf $OUT/$LIN $NAME
