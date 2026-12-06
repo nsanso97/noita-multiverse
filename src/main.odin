@@ -84,7 +84,6 @@ Job :: struct {
 	live:           Live,
 	root:           string,
 	proxy:          string,
-	limit:          int,
 	running:        Running,
 	loaded:         Loaded,
 	// outputs
@@ -144,7 +143,7 @@ App :: struct {
 	lists_arena:           virtual.Arena,
 	lists:                 Lists,
 	f_data, f_root, f_ew, f_proxy, f_install: Field,
-	f_limit, f_scale:      mu.Real,
+	f_scale:               mu.Real,
 	f_autosave:            bool,
 	f_font:                Font_Id,
 }
@@ -199,7 +198,6 @@ form_load :: proc(app: ^App) {
 	field_set(&app.f_proxy, s.proxy_exe)
 	field_set(&app.f_install, s.noita_install)
 	app.f_autosave = s.autosave
-	app.f_limit = mu.Real(s.recent_limit)
 	app.f_scale = mu.Real(s.ui_scale)
 	app.f_font = font_resolve(s.font, app.install_dir != "")
 }
@@ -213,7 +211,6 @@ form_apply :: proc(app: ^App) {
 	s.proxy_exe = strings.clone(field_str(&app.f_proxy), heap)
 	s.noita_install = strings.clone(field_str(&app.f_install), heap)
 	s.autosave = app.f_autosave
-	s.recent_limit = max(int(app.f_limit), 1)
 	s.ui_scale = f32(app.f_scale)
 	delete(s.font, heap)
 	s.font = strings.clone(FONT_DEFS[app.f_font].key, heap)
@@ -278,7 +275,6 @@ start_job :: proc(app: ^App, label: string, a: Action, lv: Live) {
 	j.live = Live{strings.clone(lv.save00, ja), strings.clone(lv.ew_state, ja)}
 	j.root = strings.clone(data_dir(app.settings), ja)
 	j.proxy = strings.clone(app.settings.proxy_exe, ja)
-	j.limit = app.settings.recent_limit
 	j.running = app.running
 	l := app.state.loaded[kind_dir(a.kind)]
 	j.loaded = Loaded{strings.clone(l.name, ja), strings.clone(l.hash, ja)}
@@ -322,7 +318,7 @@ job_load :: proc(j: ^Job) -> Err {
 		job_log("Closing the Entangled Worlds proxy...")
 		close_procs(proxy_name(j.proxy), CLOSE_GRACE) or_return
 	}
-	msg := backup_to_recent(j.root, j.live, a.kind, j.loaded, j.limit) or_return
+	msg := backup_to_recent(j.root, j.live, a.kind, j.loaded) or_return
 	job_log(msg)
 	restore(j.live, a.kind, entry_data(a.entry)) or_return
 	if a.reset {
@@ -570,6 +566,7 @@ main :: proc() {
 	rl.InitWindow(DEF_W * 2, DEF_H * 2, "Noita Multiverse")
 	defer rl.CloseWindow()
 	update_scale(app.settings.ui_scale)
+	if !clay_init(f32(DEF_W), f32(DEF_H)) {fmt.eprintln("clay init failed")}
 	rl.ClearWindowState({.WINDOW_HIDDEN})
 	rl.SetExitKey(.KEY_NULL)
 	rl.SetTargetFPS(30)

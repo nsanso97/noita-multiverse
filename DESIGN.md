@@ -73,7 +73,7 @@ Load works by restarting the game:
 
 On every load, the outgoing live state goes into Recent unless it already exists unchanged as a stored save. Example: you load run A and quit without playing, so nothing new needs keeping. The app checks this by comparing a content hash of the live state with the stored saves.
 
-Recent keeps the last 32 entries per kind and drops the oldest. Runs, unlocks and Entangled Worlds saves have separate buffers so one can't push another out. Each entry records a timestamp and where it came from ("loaded from A, then played").
+Recent keeps the last 32 entries per kind (fixed, not a setting) and drops the oldest; pinned entries are exempt. Runs, unlocks and Entangled Worlds saves have separate buffers so one can't push another out. Each entry records a timestamp and where it came from ("loaded from A, then played").
 
 ### Launcher
 

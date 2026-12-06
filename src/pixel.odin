@@ -89,7 +89,7 @@ sprite :: proc(ctx: ^mu.Context, path: string, x, y: i32, tint := COL_WHITE) -> 
 	i := sprite_idx(path)
 	if i < 0 {return false}
 	w, h := sprite_size(i)
-	mu.draw_icon(ctx, mu.Icon(SPRITE_BASE + i), {x, y, w, h}, tint)
+	mu.draw_icon(ctx, mu.Icon(SPRITE_BASE + i), {x, y, w, h}, mu_c(tint))
 	return true
 }
 
@@ -130,17 +130,17 @@ BMP := [Bmp][]string {
 bmp_size :: proc(b: Bmp) -> (w, h: i32) {return i32(len(BMP[b][0])), i32(len(BMP[b]))}
 
 // Drawn centred in the rect.
-bmp :: proc(ctx: ^mu.Context, b: Bmp, r: mu.Rect, c: mu.Color) {
-	mu.draw_icon(ctx, mu.Icon(BMP_BASE + int(b)), r, c)
+bmp :: proc(ctx: ^mu.Context, b: Bmp, r: Rect, c: Color) {
+	mu.draw_icon(ctx, mu.Icon(BMP_BASE + int(b)), mu_r(r), mu_c(c))
 }
 
 // At (x, y), natural size.
-bmp_at :: proc(ctx: ^mu.Context, b: Bmp, x, y: i32, c: mu.Color) {
+bmp_at :: proc(ctx: ^mu.Context, b: Bmp, x, y: i32, c: Color) {
 	w, h := bmp_size(b)
 	bmp(ctx, b, {x, y, w, h}, c)
 }
 
-draw_bmp :: proc(b: Bmp, r: mu.Rect, c: mu.Color) {
+draw_bmp :: proc(b: Bmp, r: Rect, c: Color) {
 	w, h := bmp_size(b)
 	x0, y0 := r.x + (r.w - w) / 2, r.y + (r.h - h) / 2
 	col := to_rl_color(c)
@@ -159,27 +159,27 @@ draw_bmp :: proc(b: Bmp, r: mu.Rect, c: mu.Color) {
 
 // ---- shapes ----
 
-shape :: proc(ctx: ^mu.Context, s: Shape, r: mu.Rect, c := COL_WHITE) {
-	mu.draw_icon(ctx, mu.Icon(SHAPE_BASE + int(s)), r, c)
+shape :: proc(ctx: ^mu.Context, s: Shape, r: Rect, c := COL_WHITE) {
+	mu.draw_icon(ctx, mu.Icon(SHAPE_BASE + int(s)), mu_r(r), mu_c(c))
 }
 
 // Flat box with cut corners: fill, then a 1px line.
-boxed :: proc(ctx: ^mu.Context, s: Shape, r: mu.Rect, fill, line: mu.Color) {
+boxed :: proc(ctx: ^mu.Context, s: Shape, r: Rect, fill, line: Color) {
 	shape(ctx, s, r, fill)
 	shape(ctx, Shape(int(s) + 1), r, line)
 }
 
-panel :: proc(ctx: ^mu.Context, s: Shape, r: mu.Rect) {shape(ctx, s, r)}
+panel :: proc(ctx: ^mu.Context, s: Shape, r: Rect) {shape(ctx, s, r)}
 
 // 1px outline (square corners).
-outline :: proc(ctx: ^mu.Context, r: mu.Rect, c: mu.Color) {
-	mu.draw_rect(ctx, {r.x, r.y, r.w, 1}, c)
-	mu.draw_rect(ctx, {r.x, r.y + r.h - 1, r.w, 1}, c)
-	mu.draw_rect(ctx, {r.x, r.y + 1, 1, r.h - 2}, c)
-	mu.draw_rect(ctx, {r.x + r.w - 1, r.y + 1, 1, r.h - 2}, c)
+outline :: proc(ctx: ^mu.Context, r: Rect, c: Color) {
+	mu.draw_rect(ctx, {r.x, r.y, r.w, 1}, mu_c(c))
+	mu.draw_rect(ctx, {r.x, r.y + r.h - 1, r.w, 1}, mu_c(c))
+	mu.draw_rect(ctx, {r.x, r.y + 1, 1, r.h - 2}, mu_c(c))
+	mu.draw_rect(ctx, {r.x + r.w - 1, r.y + 1, 1, r.h - 2}, mu_c(c))
 }
 
-draw_icon_cmd :: proc(id: int, r: mu.Rect, c: mu.Color) {
+draw_icon_cmd :: proc(id: int, r: Rect, c: Color) {
 	switch {
 	case id >= SPRITE_BASE:
 		t := sprite_texs[id - SPRITE_BASE]
@@ -197,7 +197,7 @@ draw_icon_cmd :: proc(id: int, r: mu.Rect, c: mu.Color) {
 }
 
 // 9-slice: `inset` source px per corner; stretched edges.
-nine :: proc(t: rl.Texture2D, inset: i32, d: mu.Rect, tint: rl.Color) {
+nine :: proc(t: rl.Texture2D, inset: i32, d: Rect, tint: rl.Color) {
 	sw, sh := t.width, t.height
 	xs := [4]i32{0, inset, sw - inset, sw}
 	ys := [4]i32{0, inset, sh - inset, sh}
@@ -211,7 +211,7 @@ nine :: proc(t: rl.Texture2D, inset: i32, d: mu.Rect, tint: rl.Color) {
 	}
 }
 
-draw_shape :: proc(s: Shape, r: mu.Rect, c: mu.Color) {
+draw_shape :: proc(s: Shape, r: Rect, c: Color) {
 	switch s {
 	case .Panel, .Panel_Gray:
 		t := s == .Panel ? skin.panel : skin.panel_gray
@@ -257,7 +257,7 @@ draw_shape :: proc(s: Shape, r: mu.Rect, c: mu.Color) {
 }
 
 // Rect with the four corner pixels cut; filled or a 1px line.
-draw_box :: proc(r: mu.Rect, c: mu.Color, filled: bool) {
+draw_box :: proc(r: Rect, c: Color, filled: bool) {
 	col := to_rl_color(c)
 	if filled {
 		rl.DrawRectangleRec(ufr(r.x + 1, r.y, r.w - 2, r.h), col)
@@ -271,7 +271,7 @@ draw_box :: proc(r: mu.Rect, c: mu.Color, filled: bool) {
 	rl.DrawRectangleRec(ufr(r.x + r.w - 1, r.y + 1, 1, r.h - 2), col)
 }
 
-outline_gl :: proc(r: mu.Rect, c: mu.Color) {
+outline_gl :: proc(r: Rect, c: Color) {
 	col := to_rl_color(c)
 	rl.DrawRectangleRec(ufr(r.x, r.y, r.w, 1), col)
 	rl.DrawRectangleRec(ufr(r.x, r.y + r.h - 1, r.w, 1), col)
@@ -280,7 +280,7 @@ outline_gl :: proc(r: mu.Rect, c: mu.Color) {
 }
 
 // Slot border without the texture: dashes every third pixel.
-draw_dashed :: proc(r: mu.Rect) {
+draw_dashed :: proc(r: Rect) {
 	line, tick := to_rl_color(COL_SLOT_LINE), to_rl_color(COL_SLOT_TICK)
 	for i in 1 ..< r.w - 1 {
 		c := i % 3 == 0 ? tick : line

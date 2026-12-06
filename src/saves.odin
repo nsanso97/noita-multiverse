@@ -266,8 +266,10 @@ save_named :: proc(root: string, live: Live, kind: Kind, name: string, check: bo
 	return capture(live, kind, dest, check, "")
 }
 
+RECENT_LIMIT :: 32 // unpinned entries kept per kind
+
 // Back up the live state to Recent unless it is empty or already stored unchanged.
-backup_to_recent :: proc(root: string, live: Live, kind: Kind, loaded: Loaded, limit: int) -> (msg: string, err: Err) {
+backup_to_recent :: proc(root: string, live: Live, kind: Kind, loaded: Loaded, limit := RECENT_LIMIT) -> (msg: string, err: Err) {
 	if live_is_empty(live, kind) {return "Live state empty, no backup needed", nil}
 	hash := live_hash(live, kind) or_return
 	for e in list_entries(named_dir(root, kind)) {

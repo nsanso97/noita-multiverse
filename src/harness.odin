@@ -20,7 +20,7 @@ key_pressed_repeat :: proc(k: rl.KeyboardKey) -> bool {
 }
 
 // Names an icon-only widget so the harness can click it (no-op in normal builds).
-hname :: proc(name: string, r: mu.Rect) {
+hname :: proc(name: string, r: Rect) {
 	when HARNESS {append(&hs.names, Shown{name, r, {}})}
 }
 
@@ -48,8 +48,8 @@ Step :: struct {
 
 Shown :: struct {
 	text:  string,
-	rect:  mu.Rect,
-	color: mu.Color,
+	rect:  Rect,
+	color: Color,
 }
 
 // Protocol: harness.sh writes <dir>/cmd ("id N" + one command per line); the app runs the lines in order,
@@ -150,7 +150,7 @@ harness_begin_render :: proc() {
 
 harness_text :: proc(c: ^mu.Command_Text) {
 	s := strings.clone(c.str, virtual.arena_allocator(&hs.frame))
-	append(&hs.texts, Shown{s, {c.pos.x, c.pos.y, text_w(face_of(c.font), c.str), LINE_H}, c.color})
+	append(&hs.texts, Shown{s, {c.pos.x, c.pos.y, text_w(face_of(c.font), c.str), LINE_H}, color_of(c.color)})
 }
 
 @(private = "file")

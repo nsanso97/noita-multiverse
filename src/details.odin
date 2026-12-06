@@ -93,13 +93,13 @@ spell_bg :: proc(app: ^App, sp: Spell_Info) -> string {
 
 hot_slot: struct {
 	on:   bool,
-	r:    mu.Rect,
+	r:    Rect,
 	icon: string,
 }
 
 // A slot box with an icon; `empty` leaves just the box. Returns whether the cursor is over it.
 // The hover frame bleeds into neighbours, so it is drawn last by hot_slot_draw.
-slot :: proc(ctx: ^mu.Context, r: mu.Rect, icon: string, bg := "", gold := false, empty := false) -> bool {
+slot :: proc(ctx: ^mu.Context, r: Rect, icon: string, bg := "", gold := false, empty := false) -> bool {
 	shape(ctx, gold ? .Slot_Gold : .Slot, r)
 	if empty {return false}
 	if bg != "" {sprite(ctx, bg, r.x - 1, r.y - 1)}
@@ -120,7 +120,7 @@ hot_slot_draw :: proc(ctx: ^mu.Context) {
 }
 
 Grid :: struct {
-	origin: mu.Rect,
+	origin: Rect,
 	per:    i32,
 }
 
@@ -129,12 +129,12 @@ grid_begin :: proc(ctx: ^mu.Context, n: int, w: i32, off: i32 = 0) -> Grid {
 	per := max((w - off + SP2) / PITCH, 1)
 	rows := (i32(n) + per - 1) / per
 	mu.layout_row(ctx, {w}, max(rows, 1) * PITCH - SP2)
-	g := Grid{mu.layout_next(ctx), per}
+	g := Grid{rect_of(mu.layout_next(ctx)), per}
 	g.origin.x += off
 	return g
 }
 
-grid_cell :: proc(g: Grid, i: int) -> mu.Rect {
+grid_cell :: proc(g: Grid, i: int) -> Rect {
 	c, r := i32(i) % g.per, i32(i) / g.per
 	return {g.origin.x + c * PITCH, g.origin.y + r * PITCH, SLOT, SLOT}
 }
@@ -229,7 +229,7 @@ draw_run_details :: proc(ctx: ^mu.Context, app: ^App, e: ^Entry, w: i32) {
 		x += 7
 	}
 	if ri.dead {
-		sr := mu.Rect{x + SP4, r.y - 2, 16, 16}
+		sr := Rect{x + SP4, r.y - 2, 16, 16}
 		if !sprite(ctx, ICONS + "icon_danger.png", sr.x, sr.y) {bmp(ctx, .Skull, sr, COL_RED)}
 		if hover_in(ctx, sr) {
 			tip_begin()
@@ -259,7 +259,7 @@ draw_run_details :: proc(ctx: ^mu.Context, app: ^App, e: ^Entry, w: i32) {
 		pr := next_row(ctx, rows * PERK_P - SP2)
 		for p, i in ri.perks {
 			c, rw := i32(i) % per, i32(i) / per
-			cell := mu.Rect{pr.x + c * PERK_P, pr.y + rw * PERK_P, 16, 16}
+			cell := Rect{pr.x + c * PERK_P, pr.y + rw * PERK_P, 16, 16}
 			if !sprite(ctx, p.icon, cell.x, cell.y) {bmp(ctx, .Dots, cell, COL_DIM)}
 			if p.count > 1 {
 				s := fmt.tprintf("%d", p.count)
@@ -299,7 +299,7 @@ draw_run_details :: proc(ctx: ^mu.Context, app: ^App, e: ^Entry, w: i32) {
 		n := len(ac) + nslots
 		g := grid_begin(ctx, n, w, WAND_W + SP3)
 		// wand sprite, hover shows its tooltip
-		wr := mu.Rect{g.origin.x - WAND_W - SP3, g.origin.y, WAND_W, SLOT}
+		wr := Rect{g.origin.x - WAND_W - SP3, g.origin.y, WAND_W, SLOT}
 		if i := sprite_idx(wd.icon); i >= 0 {
 			sw, sh := sprite_size(i)
 			sprite(ctx, wd.icon, wr.x, wr.y + (SLOT - sh) / 2)

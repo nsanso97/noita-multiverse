@@ -66,21 +66,21 @@ short_kind :: proc(k: Kind) -> string {
 
 tw :: proc(s: string) -> i32 {return text_w(.Text, s)}
 
-draw_str :: proc(ctx: ^mu.Context, s: string, x, y: i32, c: mu.Color, f := Face.Text) {
-	mu.draw_text(ctx, mu_font(f), s, {x, y}, c)
+draw_str :: proc(ctx: ^mu.Context, s: string, x, y: i32, c: Color, f := Face.Text) {
+	mu.draw_text(ctx, mu_font(f), s, {x, y}, mu_c(c))
 }
 
-mid_y :: proc(r: mu.Rect) -> i32 {return r.y + (r.h - LINE_H) / 2}
+mid_y :: proc(r: Rect) -> i32 {return r.y + (r.h - LINE_H) / 2}
 
-draw_mid :: proc(ctx: ^mu.Context, s: string, x: i32, r: mu.Rect, c: mu.Color) {
+draw_mid :: proc(ctx: ^mu.Context, s: string, x: i32, r: Rect, c: Color) {
 	draw_str(ctx, s, x, mid_y(r), c)
 }
 
-draw_right :: proc(ctx: ^mu.Context, s: string, right: i32, r: mu.Rect, c: mu.Color) {
+draw_right :: proc(ctx: ^mu.Context, s: string, right: i32, r: Rect, c: Color) {
 	draw_str(ctx, s, right - tw(s), mid_y(r), c)
 }
 
-draw_center :: proc(ctx: ^mu.Context, s: string, r: mu.Rect, c: mu.Color) {
+draw_center :: proc(ctx: ^mu.Context, s: string, r: Rect, c: Color) {
 	draw_str(ctx, s, r.x + (r.w - tw(s)) / 2, mid_y(r), c)
 }
 
@@ -96,9 +96,9 @@ fit :: proc(s: string, w: i32) -> string {
 	return ""
 }
 
-next_row :: proc(ctx: ^mu.Context, h: i32) -> mu.Rect {
+next_row :: proc(ctx: ^mu.Context, h: i32) -> Rect {
 	mu.layout_row(ctx, {-1}, h)
-	return mu.layout_next(ctx)
+	return rect_of(mu.layout_next(ctx))
 }
 
 gap :: proc(ctx: ^mu.Context, h: i32) {next_row(ctx, h)}
@@ -158,7 +158,7 @@ Tip_Kind :: enum {
 Tip_Line :: struct {
 	kind:         Tip_Kind,
 	text, value:  string,
-	col, vcol:    mu.Color,
+	col, vcol:    Color,
 	icon:         string, // data.wak png path
 	b:            Bmp,
 	use_b:        bool,
@@ -166,9 +166,9 @@ Tip_Line :: struct {
 
 tip_lines: [dynamic]Tip_Line
 
-tip_anchor: mu.Rect // when w > 0 the tip sits beside this rect instead of at the cursor
+tip_anchor: Rect // when w > 0 the tip sits beside this rect instead of at the cursor
 
-tip_begin :: proc(anchor := mu.Rect{}) {
+tip_begin :: proc(anchor := Rect{}) {
 	tip_lines = make([dynamic]Tip_Line, context.temp_allocator)
 	tip_anchor = anchor
 }
@@ -180,12 +180,12 @@ tip_stat :: proc(label, value: string, icon := "", vc := COL_WHITE) {
 }
 
 // Hover test that respects dialogs and the scroll clip.
-hover_in :: proc(ctx: ^mu.Context, r: mu.Rect) -> bool {
-	return !ui_modal && mu.rect_overlaps_vec2(r, ctx.mouse_pos) && mu.rect_overlaps_vec2(mu.get_clip_rect(ctx), ctx.mouse_pos)
+hover_in :: proc(ctx: ^mu.Context, r: Rect) -> bool {
+	return !ui_modal && mu.rect_overlaps_vec2(mu_r(r), ctx.mouse_pos) && mu.rect_overlaps_vec2(mu.get_clip_rect(ctx), ctx.mouse_pos)
 }
 
 // One-line tooltip while the cursor is over r.
-tip_on :: proc(ctx: ^mu.Context, r: mu.Rect, s: string) {
+tip_on :: proc(ctx: ^mu.Context, r: Rect, s: string) {
 	if s != "" && hover_in(ctx, r) {tip_begin(); tip_text(s)}
 }
 
@@ -233,13 +233,13 @@ draw_tip :: proc(ctx: ^mu.Context) {
 		if y + bh > h - M {y = my - bh - 4}
 	}
 	x, y = max(x, M), max(y, M)
-	r := mu.Rect{x, y, bw, bh}
+	r := Rect{x, y, bw, bh}
 	if cnt := mu.get_container(ctx, "tip"); cnt != nil {
-		cnt.rect = r
+		cnt.rect = mu_r(r)
 		cnt.open = true
 		mu.bring_to_front(ctx, cnt)
 	}
-	if !mu.begin_window(ctx, "tip", r, {.NO_TITLE, .NO_RESIZE, .NO_SCROLL, .NO_CLOSE, .NO_INTERACT, .NO_FRAME}) {return}
+	if !mu.begin_window(ctx, "tip", mu_r(r), {.NO_TITLE, .NO_RESIZE, .NO_SCROLL, .NO_CLOSE, .NO_INTERACT, .NO_FRAME}) {return}
 	defer mu.end_window(ctx)
 	shape(ctx, .Info, r)
 	cx, cy := x + 1 + TIP_PAD, y + 1 + TIP_PAD
@@ -273,9 +273,9 @@ draw_tip :: proc(ctx: ^mu.Context) {
 
 // ---- widgets ----
 
-ctl :: proc(ctx: ^mu.Context, id: mu.Id, r: mu.Rect, enabled := true) -> (hover, clicked: bool) {
+ctl :: proc(ctx: ^mu.Context, id: mu.Id, r: Rect, enabled := true) -> (hover, clicked: bool) {
 	live := enabled && !ui_modal
-	mu.update_control(ctx, id, r, live ? {} : {.NO_INTERACT})
+	mu.update_control(ctx, id, mu_r(r), live ? {} : {.NO_INTERACT})
 	hover = live && ctx.hover_id == id
 	clicked = live && ctx.mouse_pressed_bits == {.LEFT} && ctx.focus_id == id
 	return
@@ -290,7 +290,7 @@ Btn :: enum {
 
 btn_w :: proc(label: string) -> i32 {return tw(label) + 2 * SP4}
 
-btn_style :: proc(style: Btn, hover, down, enabled: bool) -> (fill, line, text: mu.Color) {
+btn_style :: proc(style: Btn, hover, down, enabled: bool) -> (fill, line, text: Color) {
 	fill, line, text = COL_BOX_FILL, COL_GRAY_LINE, COL_TEXT
 	switch style {
 	case .Normal:
@@ -310,7 +310,7 @@ btn_style :: proc(style: Btn, hover, down, enabled: bool) -> (fill, line, text: 
 	return
 }
 
-button :: proc(ctx: ^mu.Context, r: mu.Rect, label: string, style := Btn.Normal, enabled := true) -> bool {
+button :: proc(ctx: ^mu.Context, r: Rect, label: string, style := Btn.Normal, enabled := true) -> bool {
 	id := mu.get_id(ctx, label)
 	hover, clicked := ctl(ctx, id, r, enabled)
 	down := enabled && ctx.focus_id == id && !ui_modal
@@ -321,7 +321,7 @@ button :: proc(ctx: ^mu.Context, r: mu.Rect, label: string, style := Btn.Normal,
 }
 
 // Square icon button; `name` is its id, its harness name and its tooltip.
-icon_button :: proc(ctx: ^mu.Context, r: mu.Rect, b: Bmp, name: string, style := Btn.Normal, enabled := true, on := false) -> bool {
+icon_button :: proc(ctx: ^mu.Context, r: Rect, b: Bmp, name: string, style := Btn.Normal, enabled := true, on := false) -> bool {
 	id := mu.get_id(ctx, name)
 	hover, clicked := ctl(ctx, id, r, enabled)
 	down := enabled && ctx.focus_id == id && !ui_modal
@@ -335,14 +335,14 @@ icon_button :: proc(ctx: ^mu.Context, r: mu.Rect, b: Bmp, name: string, style :=
 }
 
 // `off_label` set: the label follows the state ("On" / "Off").
-check_box :: proc(ctx: ^mu.Context, r: mu.Rect, label: string, v: ^bool, tip := "", off_label := "") {
+check_box :: proc(ctx: ^mu.Context, r: Rect, label: string, v: ^bool, tip := "", off_label := "") {
 	id := mu.get_id(ctx, label)
 	label := label
 	if off_label != "" && !v^ {label = off_label}
 	r := r
 	r.w = min(r.w, 11 + SP4 + tw(label))
 	hover, clicked := ctl(ctx, id, r)
-	box := mu.Rect{r.x, r.y + (r.h - 11) / 2, 11, 11}
+	box := Rect{r.x, r.y + (r.h - 11) / 2, 11, 11}
 	boxed(ctx, .Box, box, {0, 0, 0, 153}, hover ? COL_GRAY_HOT : COL_GRAY_LINE)
 	if v^ {bmp(ctx, .Check, box, COL_GOLD)}
 	draw_mid(ctx, label, r.x + 11 + SP4, r, hover ? COL_WHITE : COL_TEXT)
@@ -351,7 +351,7 @@ check_box :: proc(ctx: ^mu.Context, r: mu.Rect, label: string, v: ^bool, tip := 
 }
 
 // Section header: arrow, title, dim count. open < 0: no arrow.
-section_header :: proc(ctx: ^mu.Context, r: mu.Rect, title: string, count: int, open: int, id: mu.Id) -> bool {
+section_header :: proc(ctx: ^mu.Context, r: Rect, title: string, count: int, open: int, id: mu.Id) -> bool {
 	hover, clicked := ctl(ctx, id, r, open >= 0)
 	c := hover ? COL_WHITE : COL_GOLD
 	x := r.x
@@ -367,13 +367,13 @@ section_header :: proc(ctx: ^mu.Context, r: mu.Rect, title: string, count: int, 
 INPUT_PAD :: SP3 // horizontal inner padding of every text input
 
 // The one text input: frame, padding, placeholder (dimmed, while empty). `focus` grabs focus once.
-text_input :: proc(ctx: ^mu.Context, r: mu.Rect, f: ^Field, hint: string, focus := false) {
+text_input :: proc(ctx: ^mu.Context, r: Rect, f: ^Field, hint: string, focus := false) {
 	mu.push_id(ctx, uintptr(f))
 	defer mu.pop_id(ctx)
 	if focus {mu.set_focus(ctx, mu.get_id(ctx, uintptr(&f.buf[0])))}
 	saved := ctx.style.padding
 	ctx.style.padding = INPUT_PAD
-	mu.layout_set_next(ctx, r, false)
+	mu.layout_set_next(ctx, mu_r(r), false)
 	mu.textbox(ctx, f.buf[:], &f.len)
 	ctx.style.padding = saved
 	if f.len == 0 {draw_mid(ctx, fit(hint, r.w - 2 * INPUT_PAD), r.x + INPUT_PAD, r, COL_DISABLED)}
@@ -457,15 +457,15 @@ ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 	if is_kind {rows = build_rows(app, kind)}
 
 	// header strip
-	hdr := mu.Rect{M, M, w - 2 * M, HDR_H}
+	hdr := Rect{M, M, w - 2 * M, HDR_H}
 	panel(ctx, .Panel, hdr)
 	{
 		x := hdr.x + PAD
 		by := hdr.y + (hdr.h - BTN_H) / 2
-		row := mu.Rect{0, by, 0, BTN_H}
+		row := Rect{0, by, 0, BTN_H}
 		running := app.running.noita
-		status :: proc(ctx: ^mu.Context, x: i32, row: mu.Rect, label: string, on: bool) -> i32 {
-			mu.draw_rect(ctx, {x, row.y + (row.h - 5) / 2, 5, 5}, on ? COL_GREEN : COL_DISABLED)
+		status :: proc(ctx: ^mu.Context, x: i32, row: Rect, label: string, on: bool) -> i32 {
+			mu.draw_rect(ctx, {x, row.y + (row.h - 5) / 2, 5, 5}, mu_c(on ? COL_GREEN : COL_DISABLED))
 			draw_mid(ctx, label, x + 11, row, on ? COL_TEXT : COL_DIM)
 			return 11 + tw(label) + SP5
 		}
@@ -483,7 +483,7 @@ ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 			lw := btn_w("Latest")
 			latest := newest(rows)
 			_, have_live := live(app)
-			lr := mu.Rect{right - lw, by, lw, BTN_H}
+			lr := Rect{right - lw, by, lw, BTN_H}
 			if button(ctx, lr, "Latest", .Normal, latest != nil && have_live && !busy) {act = load_action(latest.e, latest.src)}
 			tip_on(ctx, lr, "Load newest")
 			right -= lw + G
@@ -496,7 +496,7 @@ ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 	tx := i32(M)
 	for t in Tab {
 		label := TAB_LABELS[t]
-		tr := mu.Rect{tx, ty, tw(label) + 2 * SP4 + 2, BTN_H}
+		tr := Rect{tx, ty, tw(label) + 2 * SP4 + 2, BTN_H}
 		hover, clicked := ctl(ctx, mu.get_id(ctx, label), tr)
 		active := app.tab == t
 		line := active ? COL_GRAY_SEL : hover ? COL_GRAY_HOT : COL_GRAY_LINE
@@ -509,21 +509,21 @@ ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 		tx += tr.w + SP2
 	}
 	if is_kind {
-		fr := mu.Rect{w - M - 120, ty, 120, BTN_H}
+		fr := Rect{w - M - 120, ty, 120, BTN_H}
 		text_input(ctx, fr, &app.filter, "Filter")
 	}
 
 	// log strip
 	log_h := BTN_H
 	hist_h: i32 = app.log_open ? 90 : 0
-	log_r := mu.Rect{M, h - M - log_h, w - 2 * M, log_h}
+	log_r := Rect{M, h - M - log_h, w - 2 * M, log_h}
 	body_y := ty + BTN_H + G
-	body := mu.Rect{M, body_y, w - 2 * M, log_r.y - hist_h - (app.log_open ? G : 0) - G - body_y}
+	body := Rect{M, body_y, w - 2 * M, log_r.y - hist_h - (app.log_open ? G : 0) - G - body_y}
 
 	if is_kind {
 		lw := clamp(body.w * 2 / 5, 170, 260)
-		L := mu.Rect{body.x, body.y, lw, body.h}
-		R := mu.Rect{body.x + lw + G, body.y, body.w - lw - G, body.h}
+		L := Rect{body.x, body.y, lw, body.h}
+		R := Rect{body.x + lw + G, body.y, body.w - lw - G, body.h}
 		if a := list_pane(ctx, app, kind, L, rows, typing); a.type != .None {act = a}
 		if a := detail_pane(ctx, app, kind, R, rows); a.type != .None {act = a}
 	} else {
@@ -537,9 +537,9 @@ ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 	return
 }
 
-log_strip :: proc(ctx: ^mu.Context, app: ^App, r: mu.Rect, hist_h: i32) {
+log_strip :: proc(ctx: ^mu.Context, app: ^App, r: Rect, hist_h: i32) {
 	if app.log_open {
-		hr := mu.Rect{r.x, r.y - hist_h - G, r.w, hist_h}
+		hr := Rect{r.x, r.y - hist_h - G, r.w, hist_h}
 		panel(ctx, .Panel_Gray, hr)
 		mu.layout_set_next(ctx, {hr.x + PAD, hr.y + PAD, hr.w - 2 * PAD, hr.h - 2 * PAD}, false)
 		saved_pad := ctx.style.padding
@@ -549,7 +549,7 @@ log_strip :: proc(ctx: ^mu.Context, app: ^App, r: mu.Rect, hist_h: i32) {
 		cnt := mu.get_current_container(ctx)
 		mu.layout_row(ctx, {-1}, LINE_H + SP1)
 		for l in app.log {
-			lr := mu.layout_next(ctx)
+			lr := rect_of(mu.layout_next(ctx))
 			draw_str(ctx, l, lr.x, lr.y, strings.contains(l, "Error") ? COL_RED : COL_DIM)
 		}
 		mu.end_panel(ctx)
@@ -569,22 +569,22 @@ log_strip :: proc(ctx: ^mu.Context, app: ^App, r: mu.Rect, hist_h: i32) {
 	}
 }
 
-list_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, L: mu.Rect, rows: []Row, typing: bool) -> (act: Action) {
+list_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, L: Rect, rows: []Row, typing: bool) -> (act: Action) {
 	panel(ctx, .Panel_Gray, L)
-	in_ := mu.Rect{L.x + PAD, L.y + PAD, L.w - 2 * PAD, L.h - 2 * PAD}
+	in_ := Rect{L.x + PAD, L.y + PAD, L.w - 2 * PAD, L.h - 2 * PAD}
 	// save row
 	ew_missing := kind == .Ew && app.resolved_ew == ""
 	_, have_live := live(app)
 	bw := btn_w("Save")
-	sr := mu.Rect{in_.x, in_.y, in_.w - bw - SP2, BTN_H}
+	sr := Rect{in_.x, in_.y, in_.w - bw - SP2, BTN_H}
 	text_input(ctx, sr, &app.name, "Name")
 	name := string(app.name.buf[:app.name.len])
 	can_save := app.job == nil && valid_name(name) && have_live && !ew_missing
 	if button(ctx, {sr.x + sr.w + SP2, sr.y, bw, BTN_H}, "Save", .Primary, can_save) {act = {type = .Save, kind = kind, name = name}}
 
 	// list
-	pr := mu.Rect{in_.x, sr.y + sr.h + SP4, in_.w, in_.h - BTN_H - SP4}
-	mu.layout_set_next(ctx, pr, false)
+	pr := Rect{in_.x, sr.y + sr.h + SP4, in_.w, in_.h - BTN_H - SP4}
+	mu.layout_set_next(ctx, mu_r(pr), false)
 	saved_pad, saved_sp := ctx.style.padding, ctx.style.spacing
 	ctx.style.padding, ctx.style.spacing = 0, SP1
 	mu.begin_panel(ctx, "list", {.NO_FRAME})
@@ -592,9 +592,9 @@ list_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, L: mu.Rect, rows: []R
 	cnt := mu.get_current_container(ctx)
 	// With a scrollbar, rows stop PAD short of it: the same gap as scrollbar to panel edge.
 	rw: i32 = cnt.body.w < pr.w ? cnt.body.w - PAD : -1
-	lrow := proc(ctx: ^mu.Context, h: i32, rw: i32) -> mu.Rect {
+	lrow := proc(ctx: ^mu.Context, h: i32, rw: i32) -> Rect {
 		mu.layout_row(ctx, {rw}, h)
-		return mu.layout_next(ctx)
+		return rect_of(mu.layout_next(ctx))
 	}
 	if ew_missing {
 		r := lrow(ctx, 2 * ROW_H, rw)
@@ -668,12 +668,12 @@ list_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, L: mu.Rect, rows: []R
 }
 
 // One list row, styled like Noita's save banners: flat fill, shade strip, 1px hover outline.
-item_row :: proc(ctx: ^mu.Context, app: ^App, r: mu.Rect, row: Row) -> bool {
+item_row :: proc(ctx: ^mu.Context, app: ^App, r: Rect, row: Row) -> bool {
 	e := row.e
 	selected := app.selected == e.path
 	hover, clicked := ctl(ctx, mu.get_id(ctx, e.path), r)
-	mu.draw_rect(ctx, r, COL_ROW)
-	mu.draw_rect(ctx, {r.x, r.y + r.h - 2, r.w, 2}, COL_ROW_SHADE)
+	mu.draw_rect(ctx, mu_r(r), mu_c(COL_ROW))
+	mu.draw_rect(ctx, {r.x, r.y + r.h - 2, r.w, 2}, mu_c(COL_ROW_SHADE))
 	if selected {outline(ctx, r, COL_GOLD_LINE)} else if hover {outline(ctx, r, COL_ROW_HOT)}
 	x := r.x + SP4
 	right := r.x + r.w - SP4
@@ -690,7 +690,7 @@ item_row :: proc(ctx: ^mu.Context, app: ^App, r: mu.Rect, row: Row) -> bool {
 
 // ---- detail pane ----
 
-detail_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, R: mu.Rect, rows: []Row) -> (act: Action) {
+detail_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, R: Rect, rows: []Row) -> (act: Action) {
 	panel(ctx, .Panel_Gray, R)
 	var_row: ^Row
 	for &r in rows {if r.kind == .Item && r.e.path == app.selected {var_row = &r}}
@@ -705,7 +705,7 @@ detail_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, R: mu.Rect, rows: [
 	// header: name left; clock + age right on the same line
 	rel := rel_time(e.meta.created)
 	agew := 12 + tw(rel)
-	ar := mu.Rect{x + iw - agew, y, agew, TXT_H}
+	ar := Rect{x + iw - agew, y, agew, TXT_H}
 	draw_mid(ctx, fit(display_name(e, src), iw - agew - SP4), x, {x, y, iw, TXT_H}, COL_WHITE)
 	bmp(ctx, .Clock, {ar.x, y, 7, TXT_H}, COL_DIM)
 	draw_mid(ctx, rel, ar.x + 12, ar, COL_DIM)
@@ -728,7 +728,7 @@ detail_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, R: mu.Rect, rows: [
 	} else {
 		if icon_button(ctx, {ax, ay, BTN_H, BTN_H}, .Pin, e.meta.pinned ? "Unpin" : "Pin", .Normal, app.job == nil, e.meta.pinned) {act = {type = .Pin, entry = e^, pin = !e.meta.pinned}}
 	}
-	more := mu.Rect{R.x + R.w - PAD - BTN_H, ay, BTN_H, BTN_H}
+	more := Rect{R.x + R.w - PAD - BTN_H, ay, BTN_H, BTN_H}
 	if icon_button(ctx, more, .Dots, "More", .Normal, app.job == nil) {mu.open_popup(ctx, "more")}
 	if pc := mu.get_container(ctx, "more", {.CLOSED}); pc != nil && pc.open {
 		pw: i32 = btn_w("Delete") + 2 * SP3
@@ -753,8 +753,8 @@ detail_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, R: mu.Rect, rows: [
 	if e.meta.kind != .Unlocks {
 		// Padding leaves room for the slot hover frame (3 units) so the clip doesn't cut it.
 		BLEED :: 3
-		dr := mu.Rect{x - BLEED, y - BLEED, iw + BLEED, ay - SP4 - y + 2 * BLEED}
-		mu.layout_set_next(ctx, dr, false)
+		dr := Rect{x - BLEED, y - BLEED, iw + BLEED, ay - SP4 - y + 2 * BLEED}
+		mu.layout_set_next(ctx, mu_r(dr), false)
 		pad0 := ctx.style.padding
 		ctx.style.padding = BLEED
 		mu.begin_panel(ctx, "details", {.NO_FRAME})
@@ -767,7 +767,7 @@ detail_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, R: mu.Rect, rows: [
 
 // ---- settings ----
 
-settings_tab :: proc(ctx: ^mu.Context, app: ^App, body: mu.Rect) {
+settings_tab :: proc(ctx: ^mu.Context, app: ^App, body: Rect) {
 	foot: i32 = BTN_H + SP4
 	mu.layout_set_next(ctx, {body.x + PAD, body.y + PAD, body.w - 2 * PAD, body.h - 2 * PAD - foot}, false)
 	saved_pad := ctx.style.padding
@@ -777,13 +777,13 @@ settings_tab :: proc(ctx: ^mu.Context, app: ^App, body: mu.Rect) {
 	LW :: 90
 	fw := body.w - 2 * PAD - LW - SP4 - ctx.style.scrollbar_size - SP2
 	label :: proc(ctx: ^mu.Context, s: string) {
-		r := mu.layout_next(ctx)
+		r := rect_of(mu.layout_next(ctx))
 		draw_mid(ctx, s, r.x + SP2, r, COL_TEXT)
 	}
 	row :: proc(ctx: ^mu.Context, s: string, f: ^Field, auto: string, fw: i32) {
 		mu.layout_row(ctx, {LW, fw}, BTN_H)
 		label(ctx, s)
-		text_input(ctx, mu.layout_next(ctx), f, auto == "" ? "auto: none" : fmt.tprintf("auto: %s", auto))
+		text_input(ctx, rect_of(mu.layout_next(ctx)), f, auto == "" ? "auto: none" : fmt.tprintf("auto: %s", auto))
 	}
 	row(ctx, "App data", &app.f_data, default_app_dir(), fw)
 	row(ctx, "Saves", &app.f_root, detect_save_root_cached(), fw)
@@ -794,25 +794,21 @@ settings_tab :: proc(ctx: ^mu.Context, app: ^App, body: mu.Rect) {
 	gap(ctx, SP2)
 	mu.layout_row(ctx, {LW, fw}, BTN_H)
 	label(ctx, "Autosave")
-	check_box(ctx, mu.layout_next(ctx), "On", &app.f_autosave, "Copy after each of Noita's autosaves and on exit", "Off")
-	mu.layout_row(ctx, {LW, 70}, BTN_H)
-	label(ctx, "Keep recent")
-	mu.number(ctx, &app.f_limit, 1, "%.0f")
+	check_box(ctx, rect_of(mu.layout_next(ctx)), "On", &app.f_autosave, "Copy after each of Noita's autosaves and on exit", "Off")
 	mu.layout_row(ctx, {LW, 70, -1}, BTN_H)
 	label(ctx, "UI scale")
 	mu.number(ctx, &app.f_scale, 0.05, "%.2f")
-	rr := mu.layout_next(ctx)
+	rr := rect_of(mu.layout_next(ctx))
 	draw_mid(ctx, fmt.tprintf("0 = auto (%.2f)", os_scale), rr.x + SP3, rr, COL_DIM)
 	mu.layout_row(ctx, {LW, 170}, BTN_H)
 	label(ctx, "Font")
-	fr := mu.layout_next(ctx)
+	fr := rect_of(mu.layout_next(ctx))
 	have := app.install_dir != ""
 	if button(ctx, fr, FONT_DEFS[app.f_font].label, .Normal) {app.f_font = font_next(app.f_font, have)}
 	tip_on(ctx, fr, "Click to cycle")
-	app.f_limit = clamp(app.f_limit, 1, 1000)
 	app.f_scale = clamp(app.f_scale, 0, 4)
 	mu.end_panel(ctx)
-	br := mu.Rect{body.x + PAD, body.y + body.h - PAD - BTN_H, body.w - 2 * PAD, BTN_H}
+	br := Rect{body.x + PAD, body.y + body.h - PAD - BTN_H, body.w - 2 * PAD, BTN_H}
 	if button(ctx, {br.x, br.y, btn_w("Apply"), BTN_H}, "Apply", .Primary) {form_apply(app)}
 }
 
@@ -855,21 +851,21 @@ confirm_window :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 	ch := 2 * DLG_PAD + TXT_H + SP3 + i32(len(warns)) * (WH + SP2) + SP3 + BTN_H
 	if c.check_label != "" {ch += BTN_H + SP3}
 	if c.input {ch += BTN_H + SP4}
-	rect := mu.Rect{(w - cw) / 2, (h - ch) / 2, cw, ch}
+	rect := Rect{(w - cw) / 2, (h - ch) / 2, cw, ch}
 	if cnt := mu.get_container(ctx, "confirm"); cnt != nil {
-		cnt.rect = rect
+		cnt.rect = mu_r(rect)
 		cnt.open = true
 		mu.bring_to_front(ctx, cnt)
 	}
 	close, submit := false, false
 	saved_pad := ctx.style.padding
 	ctx.style.padding = 0
-	if mu.begin_window(ctx, "confirm", rect, {.NO_CLOSE, .NO_RESIZE, .NO_TITLE, .NO_SCROLL}) {
+	if mu.begin_window(ctx, "confirm", mu_r(rect), {.NO_CLOSE, .NO_RESIZE, .NO_TITLE, .NO_SCROLL}) {
 		x, y := rect.x + DLG_PAD, rect.y + DLG_PAD
 		draw_mid(ctx, fit(c.title, iw), x, {x, y, iw, TXT_H}, c.danger ? COL_RED : COL_GOLD)
 		y += TXT_H + SP3
 		for l in warns {
-			wr := mu.Rect{x, y, iw, WH}
+			wr := Rect{x, y, iw, WH}
 			tx := x
 			if has_icon {
 				sprite(ctx, warn_icon, x, y + (WH - 16) / 2)
@@ -884,7 +880,7 @@ confirm_window :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 		}
 		if c.input {
 			y += SP2
-			ir := mu.Rect{x, y, iw, BTN_H}
+			ir := Rect{x, y, iw, BTN_H}
 			text_input(ctx, ir, &app.rename, "", app.fresh_dialog)
 			app.fresh_dialog = false
 			y += BTN_H + SP2

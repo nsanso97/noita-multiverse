@@ -13,15 +13,13 @@ Settings :: struct {
 	proxy_exe:       string,
 	noita_install:   string, // "" = auto
 	autosave:        bool, // copy after each of Noita's autosaves and on exit
-	recent_limit:    int,
 	cloud_warned:    bool,
 	ui_scale:        f32, // 0 = OS scale
 	font:            string, // Font_Id key; "" = Noita's, else the embedded default
 }
 
 DEFAULT_SETTINGS :: Settings {
-	autosave     = true,
-	recent_limit = 32,
+	autosave = true,
 }
 
 Loaded :: struct {
@@ -70,7 +68,6 @@ settings_path :: proc() -> string {return join(default_app_dir(), "settings.json
 load_settings :: proc() -> Settings {
 	s := DEFAULT_SETTINGS
 	load_json(settings_path(), &s)
-	if s.recent_limit < 1 {s.recent_limit = 32}
 	return s
 }
 

@@ -296,3 +296,18 @@ pinned_entries_survive_pruning :: proc(t: ^testing.T) {
 	prune_unpinned(list_entries(group)[:], 1)
 	testing.expect_value(t, len(list_entries(group)), 1)
 }
+
+@(test)
+old_recent_limit_ignored :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	dir := fmt.aprintf(".tmp/test-settings-%d", os.get_pid())
+	defer os.remove_all(dir)
+	path := join(dir, "settings.json")
+	put(path, `{"autosave": false, "recent_limit": 5, "ui_scale": 2}`)
+	s := DEFAULT_SETTINGS
+	testing.expect(t, load_json(path, &s))
+	testing.expect_value(t, s.autosave, false)
+	testing.expect_value(t, s.ui_scale, 2)
+}

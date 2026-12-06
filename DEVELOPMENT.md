@@ -17,7 +17,9 @@ How to build, test and investigate. What the app does and why is in `DESIGN.md`.
 | `src/config.odin` | Settings and state JSON |
 | `src/game.odin`, `game_windows.odin` | Process detection, close (SIGTERM then kill), Steam/proxy launch |
 | `src/fsutil.odin` | File helpers, `Err` |
-| `src/render.odin` | raylib drawing of microui commands, integer pixel scale `S` (units to physical px), the Font setting (`Font_Id`, `FONT_DEFS`: Noita's `font_pixel` / `font_small_numbers` atlases from `<install>/data/fonts`, or embedded Departure Mono / IBM Plex Sans from `assets/`; all share an 11-unit line; `set_metrics` derives row/button heights from the line height), palette and microui theme, `draw_frame` override |
+| `src/render.odin` | Own `Rect`/`Color` types (`mu_r`, `mu_c`, `rect_of`, `color_of` convert at the microui boundary), raylib drawing of microui commands, integer pixel scale `S` (units to physical px), the Font setting (`Font_Id`, `FONT_DEFS`: Noita's `font_pixel` / `font_small_numbers` atlases from `<install>/data/fonts`, or embedded Departure Mono / IBM Plex Sans from `assets/`; all share an 11-unit line; `set_metrics` derives row/button heights from the line height), palette and microui theme, `draw_frame` override |
+| `src/gui.odin` | Clay setup (`clay_init`, arena, error handler); the microui to Clay migration is in progress, see `.tmp/clay-plan/PLAN.md` |
+| `vendor/clay`, `vendor/clay-odin` | Clay (git submodule, pinned like moonlight's) and its Odin binding (`clay.odin`, only the `foreign import` altered) plus `clay_impl.c`, the single C translation unit |
 | `src/harness.odin` | Test harness, compiled only with `-define:HARNESS=true` |
 | `src/saves_test.odin`, `runinfo_test.odin`, `autosave_test.odin` | Unit tests on temp folders; autosave tests use `.tmp/autosave-re/samples/001` (skipped if absent) and fuzz truncated/corrupt input |
 
@@ -25,6 +27,7 @@ How to build, test and investigate. What the app does and why is in `DESIGN.md`.
 
 `./build.sh linux | release | windows | test | run | harness`
 
+- After cloning run `git submodule update --init`. `build.sh` builds Clay's C once (`vendor/clay-odin/clay.a` on Linux with `cc -O1 -g -fPIE`, about 1 s; `build/win/clay.obj` for Windows with `clang -ffreestanding`, linked by name on the `lld-link` line) and only rebuilds it when `clay.h` or `clay_impl.c` change. Every mode goes through it, including `test`.
 - Debug builds take about 0.5 s. Keep it that way; slow builds are a reason to change tools.
 - `windows` cross-compiles: Odin emits an object, `lld-link` links it against xwin's MSVC CRT and SDK in `~/.xwin` (hybrid CRT: static `libcmt`/`libvcruntime` plus `ucrt.lib`, so no VC++ redistributable).
 - Odin lives in `~/src/vendor/Odin`. If it fails to start with a missing `libLLVM.so.NN`, rebuild it with `./build_odin.sh release` there.

@@ -2,3 +2,6 @@
 *.exe
 *.pdb
 /.tmp/
+/vendor/clay-odin/clay.a
+/vendor/clay-odin/clay.o
+/vendor/clay-odin/clay.lib

@@ -272,9 +272,9 @@ ufr :: proc(x, y, w, h: i32) -> rl.Rectangle {
 	return {f32(x * S) / os_scale, f32(y * S) / os_scale, f32(w * S) / os_scale, f32(h * S) / os_scale}
 }
 
-urect :: proc(r: mu.Rect) -> rl.Rectangle {return ufr(r.x, r.y, r.w, r.h)}
+urect :: proc(r: Rect) -> rl.Rectangle {return ufr(r.x, r.y, r.w, r.h)}
 
-draw_text :: proc(f: Face, s: string, x, y: i32, c: mu.Color) {
+draw_text :: proc(f: Face, s: string, x, y: i32, c: Color) {
 	pf := pfont_of(f)
 	pen: f32 // atlas px
 	// atlas px to physical px; rects snap to whole physical px
@@ -363,7 +363,7 @@ ui_input :: proc(ctx: ^mu.Context) {
 	if n > 0 {mu.input_text(ctx, string(buf[:n]))}
 }
 
-to_rl_color :: proc(c: mu.Color) -> rl.Color {return {c.r, c.g, c.b, c.a}}
+to_rl_color :: proc(c: Color) -> rl.Color {return {c.r, c.g, c.b, c.a}}
 
 ui_render :: proc(ctx: ^mu.Context) {
 	when HARNESS {harness_begin_render()}
@@ -378,14 +378,14 @@ ui_render :: proc(ctx: ^mu.Context) {
 		switch c in variant {
 		case ^mu.Command_Text:
 			when HARNESS {harness_text(c)}
-			draw_text(face_of(c.font), c.str, c.pos.x, c.pos.y, c.color)
+			draw_text(face_of(c.font), c.str, c.pos.x, c.pos.y, color_of(c.color))
 		case ^mu.Command_Rect:
-			rl.DrawRectangleRec(urect(c.rect), to_rl_color(c.color))
+			rl.DrawRectangleRec(urect(rect_of(c.rect)), to_rl_color(color_of(c.color)))
 		case ^mu.Command_Icon:
-			draw_icon_cmd(int(c.id), c.rect, c.color)
+			draw_icon_cmd(int(c.id), rect_of(c.rect), color_of(c.color))
 		case ^mu.Command_Clip:
 			rl.EndScissorMode()
-			r := urect(c.rect)
+			r := urect(rect_of(c.rect))
 			rl.BeginScissorMode(i32(math.round(r.x)), i32(math.round(r.y)), i32(math.round(r.width)), i32(math.round(r.height)))
 		case ^mu.Command_Jump:
 			unreachable()
@@ -393,37 +393,51 @@ ui_render :: proc(ctx: ^mu.Context) {
 	}
 }
 
+// Own types so drawing code doesn't depend on microui's.
+Rect :: struct {
+	x, y, w, h: i32,
+}
+Color :: struct {
+	r, g, b, a: u8,
+}
+
+// Conversions at the microui boundary (same layout).
+mu_r :: proc(r: Rect) -> mu.Rect {return transmute(mu.Rect)r}
+mu_c :: proc(c: Color) -> mu.Color {return transmute(mu.Color)c}
+rect_of :: proc(r: mu.Rect) -> Rect {return transmute(Rect)r}
+color_of :: proc(c: mu.Color) -> Color {return transmute(Color)c}
+
 // ---- theme: Noita's palette (see .tmp/noita-style/STYLE.md) ----
 
-COL_BG :: mu.Color{11, 9, 8, 255}
-COL_TEXT :: mu.Color{204, 204, 204, 255}
-COL_WHITE :: mu.Color{255, 255, 255, 255}
-COL_DIM :: mu.Color{148, 128, 100, 255}
-COL_DISABLED :: mu.Color{105, 99, 87, 255}
-COL_GOLD :: mu.Color{237, 169, 73, 255} // title / hover text, frame accent
-COL_GOLD_LINE :: mu.Color{201, 137, 48, 255}
-COL_GOLD_FILL :: mu.Color{56, 43, 34, 255} // selected hotbar slot fill
-COL_GRAY_LINE :: mu.Color{105, 99, 87, 255} // idle tab border
-COL_GRAY_HOT :: mu.Color{165, 157, 143, 255} // hovered tab border
-COL_GRAY_SEL :: mu.Color{148, 128, 100, 255}
-COL_PANEL_FILL :: mu.Color{0, 0, 0, 212}
-COL_BOX_FILL :: mu.Color{14, 13, 12, 242}
-COL_ROW :: mu.Color{33, 35, 50, 255}
-COL_ROW_SHADE :: mu.Color{28, 30, 44, 255}
-COL_ROW_HOT :: mu.Color{157, 158, 164, 255}
-COL_SLOT_FILL :: mu.Color{54, 42, 38, 255}
-COL_SLOT_LINE :: mu.Color{121, 71, 56, 255}
-COL_SLOT_TICK :: mu.Color{88, 43, 40, 255}
-COL_TIP_LINE :: mu.Color{222, 215, 206, 255}
-COL_TIP_FILL :: mu.Color{42, 33, 30, 235}
-COL_GREEN :: mu.Color{135, 191, 28, 255}
-COL_RED :: mu.Color{252, 67, 85, 255}
-COL_HEART :: mu.Color{216, 68, 56, 255}
-COL_MONEY :: mu.Color{255, 170, 64, 255}
-COL_BLUE :: mu.Color{66, 168, 226, 255}
-COL_SCROLL :: mu.Color{121, 71, 56, 255}
+COL_BG :: Color{11, 9, 8, 255}
+COL_TEXT :: Color{204, 204, 204, 255}
+COL_WHITE :: Color{255, 255, 255, 255}
+COL_DIM :: Color{148, 128, 100, 255}
+COL_DISABLED :: Color{105, 99, 87, 255}
+COL_GOLD :: Color{237, 169, 73, 255} // title / hover text, frame accent
+COL_GOLD_LINE :: Color{201, 137, 48, 255}
+COL_GOLD_FILL :: Color{56, 43, 34, 255} // selected hotbar slot fill
+COL_GRAY_LINE :: Color{105, 99, 87, 255} // idle tab border
+COL_GRAY_HOT :: Color{165, 157, 143, 255} // hovered tab border
+COL_GRAY_SEL :: Color{148, 128, 100, 255}
+COL_PANEL_FILL :: Color{0, 0, 0, 212}
+COL_BOX_FILL :: Color{14, 13, 12, 242}
+COL_ROW :: Color{33, 35, 50, 255}
+COL_ROW_SHADE :: Color{28, 30, 44, 255}
+COL_ROW_HOT :: Color{157, 158, 164, 255}
+COL_SLOT_FILL :: Color{54, 42, 38, 255}
+COL_SLOT_LINE :: Color{121, 71, 56, 255}
+COL_SLOT_TICK :: Color{88, 43, 40, 255}
+COL_TIP_LINE :: Color{222, 215, 206, 255}
+COL_TIP_FILL :: Color{42, 33, 30, 235}
+COL_GREEN :: Color{135, 191, 28, 255}
+COL_RED :: Color{252, 67, 85, 255}
+COL_HEART :: Color{216, 68, 56, 255}
+COL_MONEY :: Color{255, 170, 64, 255}
+COL_BLUE :: Color{66, 168, 226, 255}
+COL_SCROLL :: Color{121, 71, 56, 255}
 
-alpha :: proc(c: mu.Color, a: u8) -> mu.Color {return {c.r, c.g, c.b, a}}
+alpha :: proc(c: Color, a: u8) -> Color {return {c.r, c.g, c.b, a}}
 
 theme :: proc(ctx: ^mu.Context) {
 	st := ctx.style
@@ -435,31 +449,32 @@ theme :: proc(ctx: ^mu.Context) {
 	st.title_height = 15
 	st.size = {40, 15}
 	c := &st.colors
-	c[.TEXT] = COL_TEXT
-	c[.BORDER] = COL_GRAY_LINE
-	c[.WINDOW_BG] = COL_BG
-	c[.TITLE_BG] = COL_BOX_FILL
-	c[.TITLE_TEXT] = COL_TEXT
-	c[.PANEL_BG] = COL_BOX_FILL
-	c[.BUTTON] = COL_BOX_FILL
-	c[.BUTTON_HOVER] = COL_BOX_FILL
-	c[.BUTTON_FOCUS] = COL_GOLD_FILL
+	c[.TEXT] = mu_c(COL_TEXT)
+	c[.BORDER] = mu_c(COL_GRAY_LINE)
+	c[.WINDOW_BG] = mu_c(COL_BG)
+	c[.TITLE_BG] = mu_c(COL_BOX_FILL)
+	c[.TITLE_TEXT] = mu_c(COL_TEXT)
+	c[.PANEL_BG] = mu_c(COL_BOX_FILL)
+	c[.BUTTON] = mu_c(COL_BOX_FILL)
+	c[.BUTTON_HOVER] = mu_c(COL_BOX_FILL)
+	c[.BUTTON_FOCUS] = mu_c(COL_GOLD_FILL)
 	c[.BASE] = {0, 0, 0, 153}
 	c[.BASE_HOVER] = {0, 0, 0, 153}
 	c[.BASE_FOCUS] = {0, 0, 0, 153}
 	c[.SCROLL_BASE] = {0, 0, 0, 120}
-	c[.SCROLL_THUMB] = COL_SCROLL
+	c[.SCROLL_THUMB] = mu_c(COL_SCROLL)
 }
 
-draw_frame :: proc(ctx: ^mu.Context, r: mu.Rect, id: mu.Color_Type) {
-	c := ctx.style.colors[id]
+draw_frame :: proc(ctx: ^mu.Context, mr: mu.Rect, id: mu.Color_Type) {
+	r := rect_of(mr)
+	c := color_of(ctx.style.colors[id])
 	#partial switch id {
 	case .WINDOW_BG:
-		if r.x == 0 && r.y == 0 {mu.draw_rect(ctx, r, c)} else {panel(ctx, .Panel, r)}
+		if r.x == 0 && r.y == 0 {mu.draw_rect(ctx, mr, mu_c(c))} else {panel(ctx, .Panel, r)}
 	case .PANEL_BG: // NO_FRAME everywhere
 	case .BUTTON, .BUTTON_HOVER, .BUTTON_FOCUS: boxed(ctx, .Box, r, c, COL_GRAY_LINE)
 	case .BASE, .BASE_HOVER, .BASE_FOCUS: boxed(ctx, .Box, r, c, id == .BASE_FOCUS ? COL_GOLD_LINE : id == .BASE_HOVER ? COL_GRAY_HOT : COL_GRAY_LINE)
-	case .SCROLL_BASE, .SCROLL_THUMB: mu.draw_rect(ctx, r, c)
-	case: mu.draw_rect(ctx, r, c)
+	case .SCROLL_BASE, .SCROLL_THUMB: mu.draw_rect(ctx, mr, mu_c(c))
+	case: mu.draw_rect(ctx, mr, mu_c(c))
 	}
 }
