@@ -4,6 +4,7 @@ import "core:math"
 import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
+import clay "../vendor/clay-odin"
 import mu "vendor:microui"
 import rl "vendor:raylib"
 
@@ -135,6 +136,7 @@ load_fonts :: proc(install, key: string) {
 	font_key = strings.clone(key, heap)
 	fonts_stale = false
 	noita_fonts = false
+	defer clay_fonts_changed()
 	id := font_resolve(key, install != "")
 	if id == .Noita {
 		ok := true
@@ -335,10 +337,31 @@ KEYS := [?]struct {
 	{.V, .V},
 }
 
+GKEYS := [?]struct {
+	rl: rl.KeyboardKey,
+	g:  Gkey,
+} {
+	{.BACKSPACE, .Backspace},
+	{.DELETE, .Delete},
+	{.LEFT, .Left},
+	{.RIGHT, .Right},
+	{.HOME, .Home},
+	{.END, .End},
+}
+
 ui_input :: proc(ctx: ^mu.Context) {
+	gin_begin_frame()
 	when HARNESS {harness_input(ctx); return}
 	mp := rl.GetMousePosition()
 	mx, my := i32(math.floor(mp.x / k)), i32(math.floor(mp.y / k))
+	gin.pointer = {mx, my}
+	gin.down = rl.IsMouseButtonDown(.LEFT)
+	gin.pressed = rl.IsMouseButtonPressed(.LEFT)
+	gin.released = rl.IsMouseButtonReleased(.LEFT)
+	gin.wheel = rl.GetMouseWheelMove()
+	for g in GKEYS {if rl.IsKeyPressed(g.rl) || rl.IsKeyPressedRepeat(g.rl) {gin.keys += {g.g}}}
+	if rl.IsKeyPressed(.ENTER) || rl.IsKeyPressed(.KP_ENTER) {gin.keys += {.Enter}}
+	if rl.IsKeyPressed(.ESCAPE) {gin.keys += {.Escape}}
 	mu.input_mouse_move(ctx, mx, my)
 	if w := rl.GetMouseWheelMove(); w != 0 {mu.input_scroll(ctx, 0, i32(w * -12))}
 	buttons := [?]struct {
@@ -360,12 +383,16 @@ ui_input :: proc(ctx: ^mu.Context) {
 		copy(buf[n:], bytes[:w])
 		n += w
 	}
-	if n > 0 {mu.input_text(ctx, string(buf[:n]))}
+	if n > 0 {
+		mu.input_text(ctx, string(buf[:n]))
+		gin_text(string(buf[:n]))
+	}
 }
 
 to_rl_color :: proc(c: Color) -> rl.Color {return {c.r, c.g, c.b, c.a}}
 
-ui_render :: proc(ctx: ^mu.Context) {
+// microui's commands, then Clay's on top.
+ui_render :: proc(ctx: ^mu.Context, cmds: []clay.RenderCommand) {
 	when HARNESS {harness_begin_render()}
 	rl.BeginDrawing()
 	defer rl.EndDrawing()
@@ -377,7 +404,7 @@ ui_render :: proc(ctx: ^mu.Context) {
 	for variant in mu.next_command_iterator(ctx, &cmd) {
 		switch c in variant {
 		case ^mu.Command_Text:
-			when HARNESS {harness_text(c)}
+			when HARNESS {harness_text_at(c.str, {c.pos.x, c.pos.y, text_w(face_of(c.font), c.str), LINE_H}, color_of(c.color))}
 			draw_text(face_of(c.font), c.str, c.pos.x, c.pos.y, color_of(c.color))
 		case ^mu.Command_Rect:
 			rl.DrawRectangleRec(urect(rect_of(c.rect)), to_rl_color(color_of(c.color)))
@@ -391,6 +418,7 @@ ui_render :: proc(ctx: ^mu.Context) {
 			unreachable()
 		}
 	}
+	gui_render(cmds)
 }
 
 // Own types so drawing code doesn't depend on microui's.

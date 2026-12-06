@@ -191,86 +191,6 @@ tip_on :: proc(ctx: ^mu.Context, r: Rect, s: string) {
 
 TIP_PAD :: SP3
 
-draw_tip :: proc(ctx: ^mu.Context) {
-	if len(tip_lines) == 0 {return}
-	w, h := ui_size()
-	title_w, lab_w, val_w, total_h: i32
-	icol: i32 // indent of stat labels, when any has an icon
-	for l in tip_lines {if l.kind == .Stat && sprite_idx(l.icon) >= 0 {icol = 12}}
-	row_h :: proc(l: Tip_Line) -> i32 {
-		switch l.kind {
-		case .Title:
-			if i := sprite_idx(l.icon); i >= 0 {_, ih := sprite_size(i); return max(ih, LINE_H) + SP1}
-			return LINE_H + SP1
-		case .Stat, .Text: return LINE_H + SP1
-		case .Gap: return SP2
-		}
-		return 0
-	}
-	for l in tip_lines {
-		total_h += row_h(l)
-		switch l.kind {
-		case .Title:
-			iw: i32
-			if i := sprite_idx(l.icon); i >= 0 {iw, _ = sprite_size(i); iw += SP2}
-			title_w = max(title_w, iw + tw(l.text))
-		case .Stat:
-			lab_w = max(lab_w, icol + tw(l.text))
-			val_w = max(val_w, tw(l.value))
-		case .Text: title_w = max(title_w, tw(l.text))
-		case .Gap:
-		}
-	}
-	inner := max(title_w, lab_w + SP5 + val_w)
-	bw, bh := inner + 2 * TIP_PAD + 2, total_h - SP1 + 2 * TIP_PAD + 2
-	mx, my := ctx.mouse_pos.x, ctx.mouse_pos.y
-	x, y := mx + 10, my + 14
-	if a := tip_anchor; a.w > 0 {
-		x, y = a.x + a.w + SP3, a.y + (a.h - bh) / 2
-		if x + bw > w - M {x = a.x - bw - SP3}
-	} else {
-		if x + bw > w - M {x = mx - bw - 4}
-		if y + bh > h - M {y = my - bh - 4}
-	}
-	x, y = max(x, M), max(y, M)
-	r := Rect{x, y, bw, bh}
-	if cnt := mu.get_container(ctx, "tip"); cnt != nil {
-		cnt.rect = mu_r(r)
-		cnt.open = true
-		mu.bring_to_front(ctx, cnt)
-	}
-	if !mu.begin_window(ctx, "tip", mu_r(r), {.NO_TITLE, .NO_RESIZE, .NO_SCROLL, .NO_CLOSE, .NO_INTERACT, .NO_FRAME}) {return}
-	defer mu.end_window(ctx)
-	shape(ctx, .Info, r)
-	cx, cy := x + 1 + TIP_PAD, y + 1 + TIP_PAD
-	for l in tip_lines {
-		rh := row_h(l)
-		switch l.kind {
-		case .Title:
-			tx := cx
-			ih: i32 = LINE_H
-			if i := sprite_idx(l.icon); i >= 0 {
-				iw: i32
-				iw, ih = sprite_size(i)
-				sprite(ctx, l.icon, cx, cy + (rh - SP1 - ih) / 2)
-				tx += iw + SP2
-			}
-			draw_str(ctx, l.text, tx, cy + (rh - SP1 - LINE_H) / 2, l.col)
-		case .Stat:
-			lx := cx
-			if sprite_idx(l.icon) >= 0 {
-				sprite(ctx, l.icon, cx, cy + (LINE_H - 8) / 2, COL_TEXT)
-			}
-			lx += icol
-			draw_str(ctx, l.text, lx, cy, l.col)
-			draw_str(ctx, l.value, cx + inner - tw(l.value), cy, l.vcol)
-		case .Text: draw_str(ctx, l.text, cx, cy, l.col)
-		case .Gap:
-		}
-		cy += rh
-	}
-}
-
 // ---- widgets ----
 
 ctl :: proc(ctx: ^mu.Context, id: mu.Id, r: Rect, enabled := true) -> (hover, clicked: bool) {
@@ -447,9 +367,10 @@ ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 	if !mu.begin_window(ctx, "main", {0, 0, w, h}, {.NO_TITLE, .NO_RESIZE, .NO_CLOSE, .NO_SCROLL}) {return}
 	defer mu.end_window(ctx)
 	busy := app.job != nil
-	ui_modal = app.confirm != nil
+	ui_modal = app.confirm != nil || app.more_open
+	more.valid = false
 	typing := ctx.focus_id != 0
-	if ui_modal && !(app.confirm.?.input) {mu.set_focus(ctx, 0)}
+	if ui_modal {mu.set_focus(ctx, 0)}
 	tip_begin()
 
 	kind, is_kind := tab_kind(app.tab)
@@ -473,7 +394,7 @@ ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 		x += status(ctx, x, row, "Noita", running)
 		if app.settings.proxy_exe != "" || app.running.proxy {x += status(ctx, x, row, "Proxy", app.running.proxy)}
 		x += SP1
-		idle := !app.running.noita && !busy && !ui_modal
+		idle := !app.running.noita && !busy && app.confirm == nil
 		if button(ctx, {x, by, btn_w("Play"), BTN_H}, "Play", .Normal, idle) {act = {type = .Play}}
 		x += btn_w("Play") + SP2
 		if button(ctx, {x, by, btn_w("Play EW"), BTN_H}, "Play EW", .Normal, idle && app.settings.proxy_exe != "" && !app.running.proxy) {act = {type = .Play, ew = true}}
@@ -532,7 +453,6 @@ ui :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
 	}
 	log_strip(ctx, app, log_r, hist_h)
 
-	if app.confirm != nil {mu.draw_rect(ctx, {0, 0, w, h}, {0, 0, 0, 150})}
 	if ui_modal {act = {}}
 	return
 }
@@ -728,26 +648,11 @@ detail_pane :: proc(ctx: ^mu.Context, app: ^App, kind: Kind, R: Rect, rows: []Ro
 	} else {
 		if icon_button(ctx, {ax, ay, BTN_H, BTN_H}, .Pin, e.meta.pinned ? "Unpin" : "Pin", .Normal, app.job == nil, e.meta.pinned) {act = {type = .Pin, entry = e^, pin = !e.meta.pinned}}
 	}
-	more := Rect{R.x + R.w - PAD - BTN_H, ay, BTN_H, BTN_H}
-	if icon_button(ctx, more, .Dots, "More", .Normal, app.job == nil) {mu.open_popup(ctx, "more")}
-	if pc := mu.get_container(ctx, "more", {.CLOSED}); pc != nil && pc.open {
-		pw: i32 = btn_w("Delete") + 2 * SP3
-		ph: i32 = BTN_H + 2 * SP3
-		pc.rect = {more.x + more.w - pw, more.y - ph - SP2, pw, ph}
-		saved_pad := ctx.style.padding
-		ctx.style.padding = 0
-		if mu.begin_window(ctx, "more", pc.rect, {.POPUP, .NO_RESIZE, .NO_SCROLL, .NO_TITLE}) {
-			ui_modal = false
-			if button(ctx, {pc.rect.x + SP3, pc.rect.y + SP3, pw - 2 * SP3, BTN_H}, "Delete", .Danger) {
-				act = {type = .Delete, kind = e.meta.kind, entry = e^, stored = src == .Stored}
-				pc.open = false
-			}
-			ui_modal = app.confirm != nil
-			mu.end_window(ctx)
-		}
-		ctx.style.padding = saved_pad
-		if pc.open {tip_begin()}
-	}
+	more_r := Rect{R.x + R.w - PAD - BTN_H, ay, BTN_H, BTN_H}
+	if icon_button(ctx, more_r, .Dots, "More", .Normal, app.job == nil) {app.more_open = true}
+	more.valid, more.anchor = true, more_r
+	more.act = {type = .Delete, kind = e.meta.kind, entry = e^, stored = src == .Stored}
+	if app.more_open {tip_begin()}
 
 	// scrolling body: run details
 	if e.meta.kind != .Unlocks {
@@ -826,102 +731,4 @@ detect_save_root_cached :: proc() -> string {
 		detect_cache.at = now
 	}
 	return detect_cache.value
-}
-
-// ---- dialogs ----
-
-DLG_PAD :: SP5
-
-confirm_window :: proc(ctx: ^mu.Context, app: ^App) -> (act: Action) {
-	ui_modal = false
-	c, ok := &app.confirm.?
-	if !ok {return}
-	w, h := ui_size()
-	warns := c.warn == "" ? []string{} : strings.split(c.warn, "\n", context.temp_allocator)
-	warn_icon := "data/ui_gfx/inventory/icon_warning.png"
-	has_icon := sprite_idx(warn_icon) >= 0
-	WH: i32 = has_icon ? 18 : max(LINE_H, 11) // warning row height
-	cancel_label := c.notice ? "Don't show again" : "Cancel"
-	cw_btn := btn_w(cancel_label) + 2 + max(btn_w(c.ok), 40)
-	cw := max(tw(c.title), cw_btn)
-	for l in warns {cw = max(cw, tw(l) + (has_icon ? 18 + SP3 : 7 + SP3 + SP2))}
-	if c.check_label != "" {cw = max(cw, 11 + SP4 + tw(c.check_label))}
-	cw = clamp(cw + 2 * DLG_PAD, 200, w - 2 * M)
-	iw := cw - 2 * DLG_PAD
-	ch := 2 * DLG_PAD + TXT_H + SP3 + i32(len(warns)) * (WH + SP2) + SP3 + BTN_H
-	if c.check_label != "" {ch += BTN_H + SP3}
-	if c.input {ch += BTN_H + SP4}
-	rect := Rect{(w - cw) / 2, (h - ch) / 2, cw, ch}
-	if cnt := mu.get_container(ctx, "confirm"); cnt != nil {
-		cnt.rect = mu_r(rect)
-		cnt.open = true
-		mu.bring_to_front(ctx, cnt)
-	}
-	close, submit := false, false
-	saved_pad := ctx.style.padding
-	ctx.style.padding = 0
-	if mu.begin_window(ctx, "confirm", mu_r(rect), {.NO_CLOSE, .NO_RESIZE, .NO_TITLE, .NO_SCROLL}) {
-		x, y := rect.x + DLG_PAD, rect.y + DLG_PAD
-		draw_mid(ctx, fit(c.title, iw), x, {x, y, iw, TXT_H}, c.danger ? COL_RED : COL_GOLD)
-		y += TXT_H + SP3
-		for l in warns {
-			wr := Rect{x, y, iw, WH}
-			tx := x
-			if has_icon {
-				sprite(ctx, warn_icon, x, y + (WH - 16) / 2)
-				tx += 16 + SP3
-			} else {
-				bmp(ctx, .Warn, {x, y, 7, WH}, COL_GOLD)
-				tx += 7 + SP3 + SP2
-			}
-			draw_mid(ctx, l, tx, wr, COL_TEXT)
-			if c.warn_tip != "" && hover_in(ctx, {x, y, tx - x + tw(l), WH}) {tip_begin({x, y, tx - x + tw(l), WH}); tip_text(c.warn_tip)}
-			y += WH + SP2
-		}
-		if c.input {
-			y += SP2
-			ir := Rect{x, y, iw, BTN_H}
-			text_input(ctx, ir, &app.rename, "", app.fresh_dialog)
-			app.fresh_dialog = false
-			y += BTN_H + SP2
-		}
-		if c.check_label != "" {
-			y += SP2
-			check_box(ctx, {x, y, iw, BTN_H}, c.check_label, &c.check, c.check_tip)
-			y += BTN_H
-		}
-		y += SP3
-		valid := !c.input || valid_name(field_str(&app.rename))
-		okw := max(btn_w(c.ok), 40)
-		cwid := btn_w(cancel_label)
-		by := rect.y + rect.h - DLG_PAD - BTN_H
-		right := rect.x + rect.w - DLG_PAD
-		if button(ctx, {right - okw, by, okw, BTN_H}, c.ok, c.danger ? .Danger : .Primary, valid) {submit = true}
-		if button(ctx, {right - okw - SP3 - cwid, by, cwid, BTN_H}, cancel_label, .Default) {
-			if c.notice {
-				app.settings.cloud_warned = true
-				persist_settings(app)
-			}
-			close = true
-		}
-		mu.end_window(ctx)
-	}
-	ctx.style.padding = saved_pad
-	if submit {
-		act = c.action
-		act.reset = c.check
-		if c.input {act.name = strings.clone(field_str(&app.rename), context.temp_allocator)}
-		close = true
-	}
-	// Cancel is the default.
-	if key_pressed(.ESCAPE) {close = true}
-	if key_pressed(.ENTER) && !app.fresh_dialog {
-		if c.input && valid_name(field_str(&app.rename)) {
-			act = c.action
-			act.name = strings.clone(field_str(&app.rename), context.temp_allocator)
-		}
-		close = true
-	}
-	if close {app.confirm = nil}
-	return
 }

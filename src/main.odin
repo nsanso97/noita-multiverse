@@ -99,11 +99,12 @@ Lists :: struct {
 }
 
 Field :: struct {
-	buf: [1024]u8,
-	len: int,
+	buf:   [1024]u8,
+	len:   int,
+	caret: int, // Clay text fields only
 }
 
-field_set :: proc(f: ^Field, s: string) {f.len = copy(f.buf[:], s)}
+field_set :: proc(f: ^Field, s: string) {f.len = copy(f.buf[:], s); f.caret = f.len}
 field_str :: proc(f: ^Field) -> string {return strings.trim_space(string(f.buf[:f.len]))}
 
 App :: struct {
@@ -128,6 +129,7 @@ App :: struct {
 	details:               map[string]^Detail,
 	tip:                   string,
 	fresh_dialog:          bool,
+	more_open:             bool, // the "More" popup
 	running:               Running,
 	last_poll:             f64,
 	autosave_seen:         time.Time, // mtime of Noita's .autosave_player we last acted on
@@ -597,10 +599,12 @@ main :: proc() {
 		ui_input(ctx)
 		mu.begin(ctx)
 		act := ui(ctx, app)
-		confirmed := confirm_window(ctx, app)
-		draw_tip(ctx)
 		mu.end(ctx)
-		ui_render(ctx)
+		gui_begin()
+		confirmed := confirm_dialog(app)
+		if a := more_popup(app); a.type != .None {act = a}
+		tooltip()
+		ui_render(ctx, gui_end())
 		when HARNESS {harness_after_render()}
 
 		if act.type != .None {request(app, act)}

@@ -5,6 +5,7 @@ import "core:mem/virtual"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import clay "../vendor/clay-odin"
 import mu "vendor:microui"
 import rl "vendor:raylib"
 
@@ -60,6 +61,8 @@ hs: struct {
 	batch:      virtual.Arena, // current command batch
 	texts:      [dynamic]Shown,
 	names:      [dynamic]Shown, // icon-only widgets, filled during ui()
+	ids:        [dynamic]string, // Clay element ids of the last layout
+	ids_arena:  virtual.Arena,
 	steps:      [dynamic]Step,
 	lines:      [dynamic]string,
 	id:         string,
@@ -80,6 +83,8 @@ harness_init :: proc() {
 	os.remove(join(hs.dir, "out"))
 	_ = virtual.arena_init_growing(&hs.frame)
 	_ = virtual.arena_init_growing(&hs.batch)
+	_ = virtual.arena_init_growing(&hs.ids_arena)
+	hs.ids = make([dynamic]string, heap)
 	hs.texts = make([dynamic]Shown, heap)
 	hs.names = make([dynamic]Shown, heap)
 	hs.steps = make([dynamic]Step, heap)
@@ -133,13 +138,48 @@ harness_input :: proc(ctx: ^mu.Context) {
 	c := hs.cur
 	if c.kind == .Move {hs.mx, hs.my = c.x, c.y}
 	mu.input_mouse_move(ctx, hs.mx, hs.my)
+	gin.pointer = {hs.mx, hs.my}
 	#partial switch c.kind {
-	case .Down: mu.input_mouse_down(ctx, hs.mx, hs.my, .LEFT)
-	case .Up: mu.input_mouse_up(ctx, hs.mx, hs.my, .LEFT)
-	case .Text: mu.input_text(ctx, c.text)
-	case .Key_Down: mu.input_key_down(ctx, c.key)
+	case .Down:
+		mu.input_mouse_down(ctx, hs.mx, hs.my, .LEFT)
+		gin.down, gin.pressed = true, true
+	case .Up:
+		mu.input_mouse_up(ctx, hs.mx, hs.my, .LEFT)
+		gin.down, gin.released = false, true
+	case .Text:
+		mu.input_text(ctx, c.text)
+		gin_text(c.text)
+	case .Key_Down:
+		mu.input_key_down(ctx, c.key)
+		#partial switch c.key {
+		case .BACKSPACE: gin.keys += {.Backspace}
+		case .DELETE: gin.keys += {.Delete}
+		case .LEFT: gin.keys += {.Left}
+		case .RIGHT: gin.keys += {.Right}
+		case .HOME: gin.keys += {.Home}
+		case .END: gin.keys += {.End}
+		}
 	case .Key_Up: mu.input_key_up(ctx, c.key)
-	case .Scroll: mu.input_scroll(ctx, 0, c.y)
+	case .Raw_Key:
+		#partial switch c.raw {
+		case .ENTER: gin.keys += {.Enter}
+		case .ESCAPE: gin.keys += {.Escape}
+		}
+	case .Scroll:
+		mu.input_scroll(ctx, 0, c.y)
+		gin.wheel = f32(c.y) / -12
+	}
+}
+
+harness_begin_ids :: proc() {
+	clear(&hs.ids)
+	virtual.arena_free_all(&hs.ids_arena)
+}
+
+harness_note_id :: proc(e: clay.ElementId) {
+	if e.stringId.length > 0 {
+		s := string(([^]u8)(e.stringId.chars)[:e.stringId.length])
+		append(&hs.ids, strings.clone(s, virtual.arena_allocator(&hs.ids_arena)))
 	}
 }
 
@@ -148,9 +188,8 @@ harness_begin_render :: proc() {
 	virtual.arena_free_all(&hs.frame)
 }
 
-harness_text :: proc(c: ^mu.Command_Text) {
-	s := strings.clone(c.str, virtual.arena_allocator(&hs.frame))
-	append(&hs.texts, Shown{s, {c.pos.x, c.pos.y, text_w(face_of(c.font), c.str), LINE_H}, color_of(c.color)})
+harness_text_at :: proc(text: string, r: Rect, c: Color) {
+	append(&hs.texts, Shown{strings.clone(text, virtual.arena_allocator(&hs.frame)), r, c})
 }
 
 @(private = "file")
@@ -248,7 +287,7 @@ to_int :: proc(s: string) -> int {
 }
 
 // Commands:
-//   click TEXT (drawn text or an icon button name: Rename Pin Unpin More) | dblclick TEXT | shiftclick TEXT (edits number fields) | clicknth N TEXT | clickoff DX DY TEXT | clickat X Y   (microui units) | hover TEXT | hoverat X Y
+//   click TEXT (drawn text, an icon button name: Rename Pin Unpin More, or #ELEMENT_ID of a Clay element, listed by dump) | dblclick TEXT | shiftclick TEXT (edits number fields) | clicknth N TEXT | clickoff DX DY TEXT | clickat X Y   (microui units) | hover TEXT | hoverat X Y
 //   type TEXT | key NAME [COUNT] (up down backspace delete enter escape left right home end) | scroll DY
 //   wait SECS | idle [TIMEOUT]   (until no background job) | dump | shot FILE.png | quit
 @(private = "file")
@@ -271,6 +310,10 @@ exec :: proc(app: ^App, line: string) -> bool {
 			dx, dy = to_int(a), to_int(b)
 		}
 		t, ok := find_text(text, nth)
+		if text != "" && text[0] == '#' { // Clay element id
+			d := clay.GetElementData(clay.ID(text[1:]))
+			if d.found {t, ok = Shown{text, rect_units(d.boundingBox), {}}, true}
+		}
 		if !ok {
 			out(fmt.tprintf("error: no text %q (#%d) on screen", text, nth))
 			return false
@@ -376,6 +419,11 @@ dump :: proc(app: ^App) {
 		if c.check_label != "" {out(fmt.tprintf("  [ ] %s (%v)", c.check_label, c.check))}
 	} else {
 		out("confirm: none")
+	}
+	out("element ids (x y w h):")
+	for id in hs.ids {
+		r, _ := element_rect(clay.ID(id))
+		out(fmt.tprintf("  %4d %4d %4d %3d   #%s", r.x, r.y, r.w, r.h, id))
 	}
 	out("icon buttons (x y w h):")
 	for t in hs.names {out(fmt.tprintf("  %4d %4d %4d %3d   %q", t.rect.x, t.rect.y, t.rect.w, t.rect.h, t.text))}

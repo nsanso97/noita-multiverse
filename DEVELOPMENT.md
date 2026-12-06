@@ -7,7 +7,7 @@ How to build, test and investigate. What the app does and why is in `DESIGN.md`.
 | File | Contents |
 | --- | --- |
 | `src/main.odin` | App state, confirmations (`request`), background jobs (save/load/autosave), game polling, main loop |
-| `src/ui.odin` | The UI in pixel units: header, tabs, list pane, detail pane, settings, dialogs (`confirm_window`), widgets (`button`, `icon_button`, `check_box`), tooltips (`tip_*`, `draw_tip`), spacing scale `SP1`..`SP5` |
+| `src/ui.odin` | The UI in pixel units: header, tabs, list pane, detail pane, settings, widgets (`button`, `icon_button`, `check_box`), tooltip content (`tip_*`, drawn by `tooltip`), spacing scale `SP1`..`SP5` |
 | `src/details.odin` | Run details in the detail pane: `draw_run_details`, per-save `Run_Info` cache (worker threads), slots and grids, wand/spell/item tooltips |
 | `src/pixel.odin` | Pixel-art drawing on microui's `Command_Icon`: shapes (9-slice panels, slots, boxes), code-drawn bitmap icons (`Bmp`), Noita sprites from `data.wak` (`sprite`, `sprite_idx`), `assets_load` (skin, fonts) |
 | `src/runinfo.odin`, `gamedata.odin`, `wak.odin`, `noita_install.odin` | Data layer: reads `player.xml` and Noita's `data.wak` (perks, spells, icons, names) |
@@ -18,7 +18,10 @@ How to build, test and investigate. What the app does and why is in `DESIGN.md`.
 | `src/game.odin`, `game_windows.odin` | Process detection, close (SIGTERM then kill), Steam/proxy launch |
 | `src/fsutil.odin` | File helpers, `Err` |
 | `src/render.odin` | Own `Rect`/`Color` types (`mu_r`, `mu_c`, `rect_of`, `color_of` convert at the microui boundary), raylib drawing of microui commands, integer pixel scale `S` (units to physical px), the Font setting (`Font_Id`, `FONT_DEFS`: Noita's `font_pixel` / `font_small_numbers` atlases from `<install>/data/fonts`, or embedded Departure Mono / IBM Plex Sans from `assets/`; all share an 11-unit line; `set_metrics` derives row/button heights from the line height), palette and microui theme, `draw_frame` override |
-| `src/gui.odin` | Clay setup (`clay_init`, arena, error handler); the microui to Clay migration is in progress, see `.tmp/clay-plan/PLAN.md` |
+| `src/gui.odin` | Clay core: init and error handler, text measure callback (fontId = `Face`, fontSize = `LINE_H`; `clay_fonts_changed` resets its cache), `Input`/`gin` (this frame's pointer, edges, edit keys, typed text; fed by `ui_input` or the harness), `Gui` state (hot/active/focus), `interact` (hover/press/click from the last layout), `box` (deferred-close element wrapper, `Box` declaration), `label`, `spacer`, `element_rect`. Layout is in units; Clay floats are snapped with `snapu` (floor, so x.5 centring matches integer division) |
+| `src/paint.odin` | Per-frame Custom-element table (`Paint`: shapes, boxed, bitmaps, sprites, outlines) and `gui_render`, the pass over Clay's render commands (rect, border, text, custom, scissor with an intersecting clip stack) drawn through the pixel routines after microui's commands |
+| `src/widgets.odin` | Clay widgets: `button_el`, `check_el`, `text_field` (caret, focus, blur frame) and the pure `fld_*` editing on `Field` |
+| `src/overlays.odin` | Overlays as floating elements on Root: `tooltip` (placed from last frame's size, `tip_place`), `confirm_dialog` (backdrop + centred dialog; Cancel is default, Enter cancels except in rename, Esc closes), `more_popup` |
 | `vendor/clay`, `vendor/clay-odin` | Clay (git submodule, pinned like moonlight's) and its Odin binding (`clay.odin`, only the `foreign import` altered) plus `clay_impl.c`, the single C translation unit |
 | `src/harness.odin` | Test harness, compiled only with `-define:HARNESS=true` |
 | `src/saves_test.odin`, `runinfo_test.odin`, `autosave_test.odin` | Unit tests on temp folders; autosave tests use `.tmp/autosave-re/samples/001` (skipped if absent) and fuzz truncated/corrupt input |
@@ -51,7 +54,7 @@ Headless has an OS scale of 1.00, so test other sizes with `ui_scale` in the san
 
 | Command | Effect |
 | --- | --- |
-| `click TEXT`, `dblclick TEXT`, `shiftclick TEXT`, `clicknth N TEXT`, `clickoff DX DY TEXT` | Click drawn text (exact match; list rows are their name, e.g. `click Cave dive v2`). Text buttons: `Save`, `Load`, `Delete` (in the More menu), `Latest`, `Play`, `Play EW`, `Cancel`, `OK`. Icon buttons have harness-only names, listed by `dump`: `Rename`, `Pin`, `Unpin`, `More`. A dialog's buttons come after the main window's, so use `clicknth 2 Load` to confirm a load |
+| `click TEXT`, `click #ID`, `dblclick TEXT`, `shiftclick TEXT`, `clicknth N TEXT`, `clickoff DX DY TEXT` | Click drawn text (exact match; list rows are their name, e.g. `click Cave dive v2`). Text buttons: `Save`, `Load`, `Delete` (in the More menu), `Latest`, `Play`, `Play EW`, `Cancel`, `OK`. Icon buttons have harness-only names, listed by `dump`: `Rename`, `Pin`, `Unpin`, `More`. Clay elements have string ids (`dump` lists them with rects): `click #confirm.ok`, `#confirm.cancel`, `#more.delete`, `#confirm.name`. Clay text comes after microui's, so a dialog's `Load` is `clicknth 2 Load` (or `click #confirm.ok`) |
 | `hover TEXT`, `hoverat X Y` | Move the cursor (tooltips). Wand sprites have no text: use `hoverat` |
 | `clickat X Y` | Click a UI position in units. Text boxes have no text to match: the save-name box is `clickat 60 28` |
 | `type TEXT`, `key NAME [N]`, `scroll DY` | Keyboard (`up`, `down`, `enter`, `escape`, `backspace`, ...) and wheel |
