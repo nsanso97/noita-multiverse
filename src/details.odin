@@ -20,8 +20,10 @@ Detail :: struct {
 	ok:     bool,
 	info:   Run_Info,
 	prog:   Progress_Info,
+	mods:   []Mod_Info, // enabled, load order
 	dir:    string,
 	gd:     ^Game_Data,
+	env:    Mod_Env,
 }
 
 detail_key :: proc(e: ^Entry) -> string {return fmt.tprintf("%s|%s", e.path, e.meta.created)}
@@ -34,10 +36,12 @@ detail_for :: proc(app: ^App, e: ^Entry) -> ^Detail {
 	_ = virtual.arena_init_growing(&d.arena)
 	d.dir = strings.clone(entry_data(e^), virtual.arena_allocator(&d.arena))
 	d.gd = app.gd
+	d.env.install = strings.clone(app.install_dir, virtual.arena_allocator(&d.arena))
 	d.thread = thread.create_and_start_with_poly_data(d, proc(d: ^Detail) {
 		context.allocator = virtual.arena_allocator(&d.arena)
 		d.info, d.ok = read_run_info(d.dir, d.gd)
 		d.prog = read_progress(d.dir, d.gd)
+		d.mods = read_mods(d.dir, mod_lookup, &d.env)
 		sync.atomic_store(&d.done, true)
 	})
 	app.details[strings.clone(key, heap)] = d
@@ -64,6 +68,7 @@ clear_details :: proc(app: ^App) {
 		delete(k, heap)
 	}
 	clear(&app.details)
+	mods_cache_clear()
 }
 
 thousands :: proc(n: int) -> string {

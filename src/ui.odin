@@ -524,6 +524,7 @@ detail_pane :: proc(app: ^App, w: i32, rows: []Row) -> (act: Action) {
 				cw := iw - BLEED - SB_W - SP2
 				if scroll_view("details", {w = sz_fixed(cw + 2 * BLEED), pad = pad_all(BLEED), gap = SP1}) {
 					draw_run_details(app, e, cw)
+					draw_mods(app, e, cw)
 					draw_progress(app, e, cw)
 				}
 			}

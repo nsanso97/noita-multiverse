@@ -12,6 +12,7 @@ How to build, test and investigate. What the app does and why is in `DESIGN.md`.
 | `src/pixel.odin` | Pixel-art drawing: shapes (9-slice panels, slots, boxes), code-drawn bitmap icons (`Bmp`), Noita sprites from `data.wak` (`sprite_idx`), `assets_load` (skin, fonts); placed by `paint.odin` |
 | `src/runinfo.odin`, `gamedata.odin`, `wak.odin`, `noita_install.odin` | Data layer: reads `player.xml` and Noita's `data.wak` (perks, spells, icons, names) |
 | `src/autosave.odin` | Best-effort reader for the binary `.autosave_player` / `_world_state` (`read_autosave`): wands, spells, perks, visited biomes, session. Entity headers are scanned, the tree is rebuilt from child counts, anchors give the rest; any failed check returns false. Merged into `Run_Info` by `merge_autosave` in `runinfo.odin` |
+| `src/mods.odin`, `src/mods_test.odin` | Mods section: `read_mods` (enabled mods of `mod_config.xml`, worker), `resolve_mod` (display name, description, installed from `mods/<name>/` or the workshop folder), per-session cache, `draw_mods` |
 | `src/progress.odin` | `read_progress` (persistent/: discovered spells/perks from `flags/`, unlocked gated spells, orb file count; worker thread) and `draw_progress` (labelled sections) |
 | `src/saves.odin` | Stored saves: capture (run + `persistent/`), restore (run only) and `restore_progress`, hashing, Recent and its pruning, `save_from_recent` |
 | `src/noita.odin` | Noita specifics: crash-recovery marker, resume files, run id, FastLZ (`unflz`), set-piece reset |
