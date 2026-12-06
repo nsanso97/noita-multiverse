@@ -291,3 +291,37 @@ missing_ui_scale_is_auto :: proc(t: ^testing.T) {
 	testing.expect(t, load_json(path, &s))
 	testing.expect_value(t, s.ui_scale, 0)
 }
+
+@(test)
+found_on_start_copies_only_new_clean_runs :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("found")
+	defer os.remove_all(f.root)
+	rdir := recent_dir(f.store, .Run)
+	msg, err := found_on_start(f.store, f.live)
+	testing.expect_value(t, err, nil)
+	testing.expectf(t, strings.contains(msg, "copied"), "msg: %s", msg)
+	rec := list_entries(rdir)
+	testing.expect_value(t, len(rec), 1)
+	testing.expect_value(t, rec[0].meta.note, "")
+	found_on_start(f.store, f.live) // already in Recent
+	testing.expect_value(t, len(list_entries(rdir)), 1)
+	// an older Recent entry (not the newest) or a Save also counts as stored
+	set_run(f, "B")
+	found_on_start(f.store, f.live)
+	set_run(f, "A")
+	put(join(f.live.save00, "player.xml"), "player A")
+	found_on_start(f.store, f.live)
+	testing.expect_value(t, len(list_entries(rdir)), 2)
+	// mid-run: not copied
+	set_run(f, "C")
+	put(join(f.live.save00, "world", AUTOSAVE_MARKER), "m")
+	found_on_start(f.store, f.live)
+	testing.expect_value(t, len(list_entries(rdir)), 2)
+	os.remove(join(f.live.save00, "world", AUTOSAVE_MARKER))
+	os.remove(join(f.live.save00, "player.xml")) // no run
+	found_on_start(f.store, f.live)
+	testing.expect_value(t, len(list_entries(rdir)), 2)
+}

@@ -50,6 +50,7 @@ Action :: struct {
 	name:    string,
 	entry:   Entry,
 	progress: bool, // load: only persistent/
+	found:    bool, // Quit_Save: the start check, not a Save & Quit
 	ew:      bool,
 	reset:   bool, // load: reset set pieces
 	stored:  bool, // delete: a stored save (asks first)
@@ -123,6 +124,7 @@ App :: struct {
 	running:               Running,
 	last_poll:             f64,
 	quit_seen:             time.Time, // player.xml mtime last acted on (Noita writes it only on Save & Quit)
+	found_pending:         bool, // start check not done yet
 	quit_pending:          bool, // player.xml changed; copied once Noita has exited and no job runs
 	job:                   ^Job,
 	log:                   [dynamic]string,
@@ -307,6 +309,10 @@ job_load :: proc(j: ^Job) -> Err {
 }
 
 job_quit_save :: proc(j: ^Job) -> Err {
+	if j.action.found {
+		j.result = found_on_start(j.root, j.live) or_return
+		return nil
+	}
 	kind: Kind = j.running.proxy ? .Ew : .Run
 	j.result = backup_to_recent(j.root, j.live, kind, {}, label = "Save & Quit") or_return
 	return nil
@@ -364,6 +370,10 @@ poll_game :: proc(app: ^App) {
 	if t := player_mtime(app); t != app.quit_seen {
 		app.quit_seen = t
 		if t != {} {app.quit_pending = true}
+	}
+	if app.found_pending && !app.running.noita && app.job == nil {
+		app.found_pending = false
+		run_action(app, {type = .Quit_Save, found = true})
 	}
 	if app.quit_pending && !app.running.noita && app.job == nil {
 		app.quit_pending = false
@@ -509,6 +519,7 @@ main :: proc() {
 	refresh_lists(app)
 	form_load(app)
 	app.quit_seen = player_mtime(app)
+	app.found_pending = true
 	if lv, ok := live(app); ok {
 		app_log(app, fmt.tprintf("Save: %s", lv.save00))
 	} else {

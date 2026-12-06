@@ -67,6 +67,8 @@ Recent gets a copy of the live state (run + progress) in two cases:
 - **After Save & Quit.** Noita writes `player.xml` only on Save & Quit. The app polls its modification time every 2 seconds and, once Noita has exited (Save & Quit closes the game; nothing is copied while it may still be writing), copies the live state (note "Save & Quit"). A change seen while a job runs stays pending. During an Entangled Worlds session the copy is `save_state/` + run.
 - **On every load**, the outgoing live state, with a note ("loaded from A, then played").
 
+- **On app start**, a clean Save & Quit run in `save00` (`player.xml` present, no crash-recovery marker) whose hash (run + progress) matches no Saves or Recent entry is copied, for runs only, not Entangled Worlds. If Noita is running at start the check waits until it has exited; the Save & Quit poll's baseline is set at start so the two can't both fire, and the hash check keeps it to one entry. Mid-run (crash) states are not copied.
+
 A copy is skipped when its content hash equals a stored save or the newest Recent entry (for example, you load run A and quit without playing). The hash covers run + progress, so a progress-only change still produces an entry. A load's own swap is not taken as a Save & Quit.
 
 Recent keeps the last 32 entries per kind (fixed, not a setting) and drops the oldest. Runs and Entangled Worlds saves have separate buffers so one can't push another out. Each entry records a timestamp and where it came from. The Save button moves an entry out of Recent into Saves, so it is no longer subject to the limit.

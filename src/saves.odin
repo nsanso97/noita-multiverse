@@ -246,6 +246,23 @@ backup_to_recent :: proc(root: string, live: Live, kind: Kind, loaded: Loaded, l
 	return fmt.aprintf("Backed up live %s to Recent (%s)", kind_label(kind), stamp), nil
 }
 
+// On app start: copy a clean Save & Quit run (not mid-run) that no stored entry holds yet to Recent.
+found_on_start :: proc(root: string, live: Live) -> (msg: string, err: Err) {
+	if !os.exists(join(live.save00, "player.xml")) || mid_run(live.save00) {return "Start check: no clean run in save00", nil}
+	hash := live_hash(live, .Run) or_return
+	for dir in ([]string{named_dir(root, .Run), recent_dir(root, .Run)}) {
+		for e in list_entries(dir) {
+			if e.meta.hash == hash {return fmt.aprintf("Start check: live run already stored as %q", e.name), nil}
+		}
+	}
+	dir := recent_dir(root, .Run)
+	mkdir_all(dir) or_return
+	stamp := unique_stamp(dir)
+	capture(live, .Run, join(dir, stamp), false, "") or_return
+	prune_recent(list_entries(dir)[:], RECENT_LIMIT)
+	return fmt.aprintf("Found a run on start, copied to Recent (%s)", stamp), nil
+}
+
 // Remove all but the newest `keep` entries (newest first).
 prune_recent :: proc(entries: []Entry, keep: int) {
 	for e, i in entries {if i >= keep {os.remove_all(e.path)}}
