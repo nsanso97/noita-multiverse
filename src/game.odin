@@ -49,31 +49,6 @@ game_status :: proc(proxy_exe: string) -> Running {
 	return {noita = len(pids_named(NOITA)) > 0, proxy = pn != "" && len(pids_named(pn)) > 0}
 }
 
-signal :: proc(pid: int, force: bool) {
-	p, e := os.process_open(pid)
-	if e != nil {return}
-	if force {_ = os.process_kill(p)} else {_ = os.process_terminate(p)}
-}
-
-// Ask nicely (SIGTERM / WM_CLOSE), force after `grace`; returns once none remain.
-close_procs :: proc(name: string, grace: time.Duration) -> Err {
-	if name == "" {return nil}
-	start := time.now()
-	for pid in pids_named(name) {signal(pid, false)}
-	forced := false
-	for {
-		left := pids_named(name)
-		if len(left) == 0 {return nil}
-		elapsed := time.since(start)
-		if !forced && elapsed >= grace {
-			for pid in left {signal(pid, true)}
-			forced = true
-		}
-		if elapsed >= grace * 3 {return fmt.aprintf("%s did not exit", name)}
-		time.sleep(250 * time.Millisecond)
-	}
-}
-
 launch_steam :: proc() -> Err {
 	when ODIN_OS == .Windows {
 		return shell_open(STEAM_URL)

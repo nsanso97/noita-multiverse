@@ -12,15 +12,12 @@ Settings :: struct {
 	ew_save_state:   string,
 	proxy_exe:       string,
 	noita_install:   string, // "" = auto
-	autosave:        bool, // copy after each of Noita's autosaves and on exit
 	cloud_warned:    bool,
 	ui_scale:        f32, // 0 = auto (display scale)
 	font:            string, // Font_Id key; "" = Noita's, else the embedded default
 }
 
-DEFAULT_SETTINGS :: Settings {
-	autosave = true,
-}
+DEFAULT_SETTINGS :: Settings{}
 
 Loaded :: struct {
 	name: string,

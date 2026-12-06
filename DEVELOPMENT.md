@@ -6,16 +6,17 @@ How to build, test and investigate. What the app does and why is in `DESIGN.md`.
 
 | File | Contents |
 | --- | --- |
-| `src/main.odin` | App state, confirmations (`request`), background jobs (save/load/autosave), game polling, main loop |
-| `src/ui.odin` | The screens as Clay declarations in pixel units: `ui` (root column), header, tabs plus filter, list pane (save row, sections, rows, keyboard, scroll-to-selection), detail pane, settings, log strip; `fit`, time helpers, tooltip content (`tip_*`, drawn by `tooltip`), `Btn` styles, spacing scale `SP1`..`SP5` |
-| `src/details.odin` | Run details in the detail pane: `draw_run_details` (vitals row, wrapped perk / spell / item / wand grids built as explicit rows from the known content width), per-save `Run_Info` cache (worker threads), `slot_el`, wand/spell/item tooltips |
+| `src/main.odin` | App state, confirmations (`request`), background jobs (load, Save & Quit copy, delete), game polling (Save & Quit = `player.xml` mtime change, copied once Noita exited), main loop |
+| `src/ui.odin` | The screens as Clay declarations in pixel units: `ui` (root column), header, tabs plus filter, list pane (sections, rows, keyboard, scroll-to-selection), detail pane, settings, log strip; `fit`, time helpers, tooltip content (`tip_*`, drawn by `tooltip`), `Btn` styles, spacing scale `SP1`..`SP5` |
+| `src/details.odin` | Run details in the detail pane: `draw_run_details` (vitals row, wrapped perk / spell / item / wand grids built as explicit rows from the known content width; `perk_grid`, `spell_grid`, `section_label`, `wand_sprite_el` (fit to 28x12 in 30x14)), per-save `Run_Info` + `Progress_Info` cache (worker threads), `slot_el`, wand/spell/item tooltips |
 | `src/pixel.odin` | Pixel-art drawing: shapes (9-slice panels, slots, boxes), code-drawn bitmap icons (`Bmp`), Noita sprites from `data.wak` (`sprite_idx`), `assets_load` (skin, fonts); placed by `paint.odin` |
 | `src/runinfo.odin`, `gamedata.odin`, `wak.odin`, `noita_install.odin` | Data layer: reads `player.xml` and Noita's `data.wak` (perks, spells, icons, names) |
 | `src/autosave.odin` | Best-effort reader for the binary `.autosave_player` / `_world_state` (`read_autosave`): wands, spells, perks, visited biomes, session. Entity headers are scanned, the tree is rebuilt from child counts, anchors give the rest; any failed check returns false. Merged into `Run_Info` by `merge_autosave` in `runinfo.odin` |
-| `src/saves.odin` | Stored saves: capture, restore, hashing, Recent, autosave groups and pruning |
-| `src/noita.odin` | Noita specifics: autosave marker, resume files, run id, FastLZ (`unflz`), set-piece reset |
+| `src/progress.odin` | `read_progress` (persistent/: discovered spells/perks from `flags/`, unlocked gated spells, orb file count; worker thread) and `draw_progress` (labelled sections) |
+| `src/saves.odin` | Stored saves: capture (run + `persistent/`), restore (run only) and `restore_progress`, hashing, Recent and its pruning, `save_from_recent` |
+| `src/noita.odin` | Noita specifics: crash-recovery marker, resume files, run id, FastLZ (`unflz`), set-piece reset |
 | `src/config.odin` | Settings and state JSON |
-| `src/game.odin`, `game_windows.odin` | Process detection, close (SIGTERM then kill), Steam/proxy launch |
+| `src/game.odin`, `game_windows.odin` | Process detection, Steam/proxy launch |
 | `src/fsutil.odin` | File helpers, `Err` |
 | `src/render.odin` | Own `Rect`/`Color` types, `ui_input` (raylib to `gin`), `ui_render` (clear, then `gui_render`), integer pixel scale `S` (units to physical px), the Font setting (`Font_Id`, `FONT_DEFS`: Noita's `font_pixel` / `font_small_numbers` atlases from `<install>/data/fonts`, or embedded Departure Mono / IBM Plex Sans from `assets/`; all share an 11-unit line; `set_metrics` derives row/button heights from the line height), palette |
 | `src/gui.odin` | Clay core: init and error handler, text measure callback (fontId = `Face`, fontSize = `LINE_H`; `clay_fonts_changed` resets its cache), `Input`/`gin` (this frame's pointer, edges, edit keys, typed text; fed by `ui_input` or the harness), `Gui` state (hot/active/focus), `interact` (hover/press/click from the last layout), `box` (deferred-close element wrapper, `Box` declaration), `label`, `spacer`, `element_rect`. Layout is in units; Clay floats are snapped with `snapu` (floor, so x.5 centring matches integer division) |
@@ -54,7 +55,7 @@ Headless has an OS scale of 1.00, so test other sizes with `ui_scale` in the san
 
 | Command | Effect |
 | --- | --- |
-| `click TEXT`, `click #ID`, `dblclick TEXT`, `shiftclick TEXT` (edits the UI scale number), `clicknth N TEXT`, `clickoff DX DY TEXT` | Click drawn text (exact match; list rows are their name, e.g. `click Cave dive v2`). Text buttons: `Save`, `Load`, `Delete` (in the More menu), `Latest`, `Play`, `Play EW`, `Cancel`, `OK`. Icon buttons have harness-only names, listed by `dump`: `Rename`, `Pin`, `Unpin`, `More`. Clay elements have string ids (`dump` lists them with rects): `click #confirm.ok`, `#confirm.cancel`, `#more.delete`, `#confirm.name`. The detail pane's `Load` comes first, so a dialog's is `clicknth 2 Load` (or `click #confirm.ok`). Other ids: `#name`, `#filter`, `#rows`, `#details`, `#set.*`; icon button names are matched before text so a tooltip doesn't steal the click. Text scrolled out of its view isn't clickable |
+| `click TEXT`, `click #ID`, `dblclick TEXT`, `shiftclick TEXT` (edits the UI scale number), `clicknth N TEXT`, `clickoff DX DY TEXT` | Click drawn text (exact match; list rows are their name, e.g. `click Cave dive v2`). Text buttons: `Load`, `Restore progress`, `Delete` (in the More menu), `Play`, `Play EW`, `Cancel`, `OK`. Icon buttons have harness-only names, listed by `dump`: `Rename` (saves), `Save` (Recent: opens the name dialog, type a name and `click #confirm.ok`), `More`. Clay elements have string ids (`dump` lists them with rects): `click #confirm.ok`, `#confirm.cancel`, `#more.delete`, `#confirm.name`. The detail pane's `Load` comes first, so a dialog's is `clicknth 2 Load` (or `click #confirm.ok`). Other ids: `#filter`, `#rows`, `#details`, `#set.*`; icon button names are matched before text so a tooltip doesn't steal the click. Text scrolled out of its view isn't clickable |
 | `hover TEXT`, `hoverat X Y` | Move the cursor (tooltips). Wand sprites have no text: use `hoverat` |
 | `clickat X Y`, `drag X Y X2 Y2` | Click a UI position in units; `drag` presses, moves and releases (scrollbar). Text boxes: `click #name`, `#filter` |
 | `type TEXT`, `key NAME [N]`, `scroll DY` | Keyboard (`up`, `down`, `enter`, `escape`, `backspace`, ...) and wheel |
@@ -63,11 +64,11 @@ Headless has an OS scale of 1.00, so test other sizes with `ui_scale` in the san
 | `dump` | Print status, window size, open confirmation and all drawn text with positions (`*` = dimmed) |
 | `shot FILE`, `quit` | Screenshot (absolute path); exit |
 
-Use a sandbox save root: copy the real one into `.tmp/fake-root/` and set `noita_save_root` in `.tmp/xdg/noita-multiverse/settings.json` to it. For a fake Noita, use shell scripts named `noita.exe` / `noita_proxy` that loop forever as stand-ins for the processes. Only ever signal those by verified PID, never by name: the real game uses the same name.
+Use a sandbox save root: copy the real one into `.tmp/fake-root/` and set `noita_save_root` in `.tmp/xdg/noita-multiverse/settings.json` to it. To simulate Save & Quit, rewrite the sandbox `save00/player.xml` (the app copies to Recent once no `noita.exe` runs). For a fake Noita, copy `sleep` to a file named `noita.exe` / `noita_proxy` and run it (load buttons go disabled). Only ever signal those by verified PID, never by name: the real game uses the same name.
 
 ## Investigating Noita's saves
 
-- `tools/watch.sh SAVE00 LOG` logs every file change in `save00` once a second. This is how the autosave timing and the death behaviour in `DESIGN.md` were found. Stop it when done.
+- `tools/watch.sh SAVE00 LOG` logs every file change in `save00` once a second. This is how Noita's autosave timing and the death behaviour in `DESIGN.md` were found. Stop it when done.
 - `tools/unflz.py FILE` decompresses Noita's FastLZ files (`.autosave_*`, `*.bin`) to stdout.
 - Linux save root: `~/.local/share/Steam/steamapps/compatdata/881100/pfx/drive_c/users/steamuser/AppData/LocalLow/Nolla_Games_Noita`. Back it up before experiments.
 - The modding reference is `<Noita install>/tools_modding/lua_api_documentation.txt`. It has no way to trigger a save; `AutosaveDisable()` is the only autosave call.
@@ -75,6 +76,6 @@ Use a sandbox save root: copy the real one into `.tmp/fake-root/` and set `noita
 
 ## Status
 
-Tested end to end on Linux with real Noita under Proton and gamescope (see "Verified with Noita" in `DESIGN.md`). Not yet tested: unlocks swap under an unrelated run, Entangled Worlds with the real proxy, the Windows build on Windows.
+Tested end to end on Linux with real Noita under Proton and gamescope (see "Verified with Noita" in `DESIGN.md`). Not yet tested: progress swap under an unrelated run, Entangled Worlds with the real proxy, the Windows build on Windows.
 
-Known UX rough edges: Recent entries repeat the timestamp; the "Save:" log line goes stale after a settings change; the single-slot `autosave/data` from earlier builds is ignored but not cleaned up.
+Known UX rough edges: Recent entries repeat the timestamp; the "Save:" log line goes stale after a settings change; `autosave/` and `unlocks/` folders (old name) from earlier builds are ignored but not cleaned up; "loaded from A, then played" always says played, since a run load keeps the live progress and the hashes differ.

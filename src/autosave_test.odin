@@ -47,7 +47,7 @@ autosave_real_sample :: proc(t: ^testing.T) {
 		testing.expect_value(t, au.loose[0], "HITFX_TOXIC_CHARM")
 		testing.expect_value(t, au.loose[1], "SCATTER_2")
 	}
-	testing.expect_value(t, len(au.perks), 6)
+	testing.expect_value(t, len(au.perks), 0) // the sample only has PERK_<id> (offered) flags, no PERK_PICKED_
 	testing.expect_value(t, au.visited_first, "$biome_excavationsite")
 	testing.expect_value(t, au.session, "??STA/sessions/20261205-231341")
 }
@@ -70,7 +70,7 @@ autosave_merge_into_run_info :: proc(t: ^testing.T) {
 	ri, ok := read_run_info(root, nil, context.allocator)
 	testing.expect(t, ok && ri.stale && ri.from_autosave)
 	testing.expect_value(t, len(ri.wands), 3)
-	testing.expect_value(t, len(ri.perks), 6)
+	testing.expect_value(t, len(ri.perks), 0)
 	testing.expect_value(t, ri.gold, 174) // from player.xml
 	testing.expect_value(t, ri.area, "Last seen: biome_excavationsite")
 	if len(ri.wands) == 3 {

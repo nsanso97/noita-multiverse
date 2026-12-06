@@ -15,8 +15,9 @@ Paint_Kind :: enum u8 {
 	Sprite, // Noita sprite (index) at the rect's top-left, 1:1, tinted c0
 	Outline, // 1px square outline, c0
 	Row, // list row: fill c0, 2px shade strip c1, 1px outline c2 (if alpha)
-	Slot, // slot cell (18x18 body): `gold` frame, bg sprite `bg`, icon sprite `sprite` (-1: dots); `hot` adds the hover frame
-	Perk, // 16x16 perk: sprite (-1: dots), count `text` bottom right, `hot` adds an outline
+	Slot, // slot cell 18x18: `hot` gold border, `gold` (always-cast) blue border, icon sprite `sprite` (-1: dots); count `text` bottom right
+	Perk, // perk_icon `sprite`: 14x14 visible block at (1,1) scaled to 16x16 (whole file 1:1 if !crop); count `text`; `hot` adds an outline
+	Sprite_Px, // sprite `sprite` scaled by `scale`, centred in the rect
 }
 
 Paint :: struct {
@@ -24,14 +25,15 @@ Paint :: struct {
 	shape:  Shape,
 	bmp:    Bmp,
 	sprite: int,
-	bg:     int,
 	gold:   bool,
+	crop:   bool, // perk: crop the visible block
+	scale:  f32,
 	hot:    bool,
 	text:   string,
 	c0, c1, c2: Color,
 }
 
-PAINT_MAX :: 512
+PAINT_MAX :: 2048
 
 paint_tab: [PAINT_MAX]Paint
 paint_n: int
@@ -64,25 +66,36 @@ paint_draw :: proc(ref: rawptr, r: Rect) {
 		rl.DrawRectangleRec(ufr(r.x, r.y + r.h - 2, r.w, 2), to_rl_color(p.c1))
 		if p.c2.a > 0 {outline_gl(r, p.c2)}
 	case .Slot:
-		draw_shape(p.gold ? .Slot_Gold : .Slot, r, COL_WHITE)
-		if p.bg >= 0 {sprite_at(p.bg, r.x - 1, r.y - 1)}
-		icon :: proc(p: Paint, r: Rect, c: Color) {
-			if p.sprite >= 0 {sprite_at(p.sprite, r.x + 1, r.y + 1)} else {draw_bmp(.Unknown, r, c)}
-		}
-		icon(p, r, COL_DIM)
-		if p.hot {
-			draw_shape(.Slot_Hover, r, COL_WHITE)
-			icon(p, r, COL_TEXT)
-		}
-	case .Perk:
-		if p.sprite >= 0 {sprite_at(p.sprite, r.x, r.y)} else {draw_bmp(.Unknown, r, COL_DIM)}
+		draw_box(r, p.gold ? COL_SLOT_CAST_FILL : COL_SLOT_FILL, true)
+		draw_box(r, p.hot ? COL_GOLD_LINE : p.gold ? COL_SLOT_CAST : COL_SLOT_LINE, false)
+		if p.sprite >= 0 {sprite_at(p.sprite, r.x + 1, r.y + 1)} else {draw_bmp(.Unknown, r, COL_DIM)}
 		if p.text != "" {
-			x := r.x + 16 - text_w(.Num, p.text)
-			y := noita_fonts ? r.y + 10 : r.y + 17 - LINE_H
+			x := r.x + 17 - text_w(.Num, p.text)
+			y := noita_fonts ? r.y + 11 : r.y + 18 - LINE_H
 			draw_text(.Num, p.text, x, y, COL_WHITE)
 			when HARNESS {harness_text_at(p.text, {x, y, text_w(.Num, p.text), LINE_H}, COL_WHITE)}
 		}
-		if p.hot {outline_gl({r.x - 1, r.y - 1, 18, 18}, COL_GOLD_LINE)}
+	case .Perk:
+		draw_shape(.Slot, r, p.hot ? COL_GOLD_LINE : COL_SLOT_LINE)
+		if p.sprite >= 0 {
+			t := sprite_texs[p.sprite]
+			src := p.crop ? rl.Rectangle{1, 1, 14, 14} : rl.Rectangle{0, 0, f32(t.width), f32(t.height)}
+			rl.DrawTexturePro(t, src, ufr(r.x + 1, r.y + 1, 16, 16), {}, 0, rl.WHITE)
+		} else {
+			draw_bmp(.Unknown, r, COL_DIM)
+		}
+		if p.text != "" {
+			x := r.x + 17 - text_w(.Num, p.text)
+			y := noita_fonts ? r.y + 11 : r.y + 18 - LINE_H
+			draw_text(.Num, p.text, x, y, COL_WHITE)
+			when HARNESS {harness_text_at(p.text, {x, y, text_w(.Num, p.text), LINE_H}, COL_WHITE)}
+		}
+	case .Sprite_Px:
+		t := sprite_texs[p.sprite]
+		w, h := f32(t.width) * p.scale, f32(t.height) * p.scale
+		x, y := f32(r.x) + (f32(r.w) - w) / 2, f32(r.y) + (f32(r.h) - h) / 2
+		dst := rl.Rectangle{x * f32(S) / os_scale, y * f32(S) / os_scale, w * f32(S) / os_scale, h * f32(S) / os_scale}
+		rl.DrawTexturePro(t, {0, 0, f32(t.width), f32(t.height)}, dst, {}, 0, rl.WHITE)
 	}
 }
 

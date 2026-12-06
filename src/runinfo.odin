@@ -157,8 +157,9 @@ read_run_info :: proc(save00_dir: string, gd: ^Game_Data, allocator := context.a
 				if fl := xchild(wsc, "flags"); fl != nil {
 					for s in fl.kids {
 						f := strings.trim_space(s.text)
-						if !strings.has_prefix(f, "PERK_") || len(f) == 5 {continue}
-						id := f[5:]
+						// PERK_<id> only marks a perk as spawned (offered); picked ones have PERK_PICKED_<id>
+						if !strings.has_prefix(f, "PERK_PICKED_") || len(f) == len("PERK_PICKED_") || strings.has_suffix(f, "_PICKUP_COUNT") {continue}
+						id := f[len("PERK_PICKED_"):]
 						n := counts[id] or_else 1
 						append(&perks, read_perk(id, max(n, 1), gd, a))
 					}

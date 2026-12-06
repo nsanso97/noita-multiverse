@@ -190,9 +190,9 @@ parse_autosave_world :: proc(d: []u8, a: runtime.Allocator) -> (perks: []Autosav
 		case strings.has_prefix(t.s, "PERK_PICKED_") && strings.has_suffix(t.s, "_PICKUP_COUNT"):
 			n, nok := parse_small_int(next)
 			if nok {counts[t.s[len("PERK_PICKED_"):len(t.s) - len("_PICKUP_COUNT")]] = n}
-		case strings.has_prefix(t.s, "PERK_") && len(t.s) > 5 && is_action_id(t.s):
+		case strings.has_prefix(t.s, "PERK_PICKED_") && len(t.s) > 12 && is_action_id(t.s):
 			if len(list) >= 200 {return}
-			append(&list, Autosave_Perk{t.s[5:], 0})
+			append(&list, Autosave_Perk{t.s[12:], 0})
 		}
 	}
 	if !have_visited || session == "" {return}

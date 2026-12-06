@@ -47,7 +47,7 @@ FX_PLAYER :: `<Entity name="DEBUG_NAME:player" tags="player_unit">
 FX_WORLD :: `<Entity tags="world_state"><WorldStateComponent session_stat_file="??STA/sessions/20261205-231341">
   <lua_globals><E key="visited_biomes" value="$biome_holymountain,$biome_coalmine," />
   <E key="PERK_PICKED_FASTER_WANDS_PICKUP_COUNT" value="3" /></lua_globals>
-  <flags><string>new_action_x</string><string>PERK_FASTER_WANDS</string><string>PERK_MODDED</string></flags>
+  <flags><string>new_action_x</string><string>PERK_FASTER_WANDS</string><string>PERK_PICKED_FASTER_WANDS</string><string>PERK_OFFERED_ONLY</string><string>PERK_PICKED_MODDED</string></flags>
 </WorldStateComponent></Entity>`
 
 FX_STATS :: `<Stats><stats dead="0" killed_by="" playtime_str="0:00:18" world_seed="751455089" /></Stats>`

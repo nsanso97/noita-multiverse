@@ -12,16 +12,14 @@ Shape :: enum {
 	Panel, // 9piece0: gold frame
 	Panel_Gray, // 9piece0_gray
 	Info, // inventory/info_box: tooltips
-	Slot, // quick_inventory_box; the rect is the 18x18 body
-	Slot_Hover,
-	Slot_Gold, // hotbar highlight
+	Slot, // 1 unit solid border in `c` (chamfered corners) around a brown fill; the rect is the 18x18 cell
 	Box, // flat 1px box with cut corners, fill
 	Box_Line,
 }
 
 // Textures of the shapes; id 0 = not available.
 Skin :: struct {
-	panel, panel_gray, info, slot, slot_hover, slot_gold: rl.Texture2D,
+	panel, panel_gray, info: rl.Texture2D,
 }
 skin: Skin
 ui_gd: ^Game_Data
@@ -33,7 +31,7 @@ assets_load :: proc(gd: ^Game_Data, install, font: string) {
 	for t in sprite_texs {rl.UnloadTexture(t)}
 	clear(&sprite_texs)
 	clear(&sprite_index)
-	for t in ([]rl.Texture2D{skin.panel, skin.panel_gray, skin.info, skin.slot, skin.slot_hover, skin.slot_gold}) {
+	for t in ([]rl.Texture2D{skin.panel, skin.panel_gray, skin.info}) {
 		if t.id != 0 {rl.UnloadTexture(t)}
 	}
 	skin = {}
@@ -43,9 +41,6 @@ assets_load :: proc(gd: ^Game_Data, install, font: string) {
 	skin.panel = load_wak_tex("data/ui_gfx/decorations/9piece0.png")
 	skin.panel_gray = load_wak_tex("data/ui_gfx/decorations/9piece0_gray.png")
 	skin.info = load_wak_tex("data/ui_gfx/inventory/info_box.png")
-	skin.slot = load_wak_tex("data/ui_gfx/inventory/quick_inventory_box.png")
-	skin.slot_hover = load_wak_tex("data/ui_gfx/inventory/quick_inventory_box_hovered.png")
-	skin.slot_gold = load_wak_tex("data/ui_gfx/inventory/highlight.png")
 }
 
 load_wak_tex :: proc(path: string) -> (t: rl.Texture2D) {
@@ -84,7 +79,7 @@ sprite_size :: proc(i: int) -> (w, h: i32) {
 Bmp :: enum {
 	Heart,
 	Clock,
-	Pin,
+	Save,
 	Loc,
 	Dots,
 	Unknown,
@@ -101,7 +96,7 @@ Bmp :: enum {
 BMP := [Bmp][]string {
 	.Heart   = {".##.##.", "#######", "#######", ".#####.", "..###..", "...#..."},
 	.Clock   = {"..###..", ".#.#.#.", "#..#..#", "#..##.#", "#.....#", ".#...#.", "..###.."},
-	.Pin     = {".###.", ".###.", ".###.", "#####", "..#..", "..#..", "..#.."},
+	.Save    = {"######.", "#.###.#", "#.###.#", "#.....#", "#.###.#", "#.###.#", "#######"},
 	.Loc     = {".###.", "#...#", "#.#.#", "#...#", ".#.#.", "..#.."},
 	.Dots    = {"##.##.##", "##.##.##"},
 	.Unknown = {".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."},
@@ -171,26 +166,8 @@ draw_shape :: proc(s: Shape, r: Rect, c: Color) {
 			outline_gl(r, COL_TIP_LINE)
 		}
 	case .Slot:
-		if skin.slot.id != 0 {
-			rl.DrawTexturePro(skin.slot, {0, 0, 20, 20}, ufr(r.x - 1, r.y - 1, 20, 20), {}, 0, rl.WHITE)
-		} else {
-			draw_box(r, COL_SLOT_FILL, true)
-			draw_dashed(r)
-		}
-	case .Slot_Hover:
-		if skin.slot_hover.id != 0 {
-			rl.DrawTexturePro(skin.slot_hover, {0, 0, 24, 24}, ufr(r.x - 3, r.y - 3, 24, 24), {}, 0, rl.WHITE)
-		} else {
-			draw_box(r, {157, 141, 114, 255}, true)
-			draw_box(r, {206, 194, 167, 255}, false)
-		}
-	case .Slot_Gold:
-		if skin.slot_gold.id != 0 {
-			rl.DrawTexturePro(skin.slot_gold, {0, 0, 19, 19}, ufr(r.x, r.y, 19, 19), {}, 0, rl.WHITE)
-		} else {
-			draw_box(r, COL_GOLD_FILL, true)
-			draw_box(r, COL_GOLD_LINE, false)
-		}
+		draw_box(r, COL_SLOT_FILL, true)
+		draw_box(r, c, false)
 	case .Box: draw_box(r, c, true)
 	case .Box_Line: draw_box(r, c, false)
 	}
@@ -219,17 +196,3 @@ outline_gl :: proc(r: Rect, c: Color) {
 	rl.DrawRectangleRec(ufr(r.x + r.w - 1, r.y + 1, 1, r.h - 2), col)
 }
 
-// Slot border without the texture: dashes every third pixel.
-draw_dashed :: proc(r: Rect) {
-	line, tick := to_rl_color(COL_SLOT_LINE), to_rl_color(COL_SLOT_TICK)
-	for i in 1 ..< r.w - 1 {
-		c := i % 3 == 0 ? tick : line
-		rl.DrawRectangleRec(ufr(r.x + i, r.y, 1, 1), c)
-		rl.DrawRectangleRec(ufr(r.x + i, r.y + r.h - 1, 1, 1), c)
-	}
-	for i in 1 ..< r.h - 1 {
-		c := i % 3 == 0 ? tick : line
-		rl.DrawRectangleRec(ufr(r.x, r.y + i, 1, 1), c)
-		rl.DrawRectangleRec(ufr(r.x + r.w - 1, r.y + i, 1, 1), c)
-	}
-}

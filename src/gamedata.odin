@@ -13,6 +13,7 @@ Spell_Def :: struct {
 	id, name, sprite: string, // name is a "$action_x" key
 	type:             string, // "projectile", "static_projectile", "modifier", ... (lower case)
 	mana:             int,
+	flag:             string, // spawn_requires_flag "card_unlocked_*", else ""
 }
 
 Perk_Def :: struct {
@@ -97,6 +98,8 @@ parse_perks :: proc(gd: ^Game_Data, src: string) {
 			cur = &gd.perks[v]
 		} else if cur != nil {
 			if v, ok := lua_field(line, "ui_name"); ok && cur.name == "" {cur.name = strings.clone(v)}
+			// perk_icon is the 14x14 art (ui_icon is 11x11 in the same 16x16 file): matches spell icons
+			if v, ok := lua_field(line, "perk_icon"); ok {cur.icon = strings.clone(v)}
 			if v, ok := lua_field(line, "ui_icon"); ok && cur.icon == "" {cur.icon = strings.clone(v)}
 		}
 	}
@@ -116,6 +119,7 @@ parse_spells :: proc(gd: ^Game_Data, src: string) {
 			if v, ok := lua_bare(line, "type"); ok && cur.type == "" && strings.has_prefix(v, "ACTION_TYPE_") {
 				cur.type = strings.to_lower(v[len("ACTION_TYPE_"):])
 			}
+			if v, ok := lua_field(line, "spawn_requires_flag"); ok && cur.flag == "" && strings.has_prefix(v, "card_unlocked_") {cur.flag = strings.clone(v)}
 			if v, ok := lua_bare(line, "mana"); ok && cur.mana == 0 {cur.mana, _ = strconv.parse_int(v)}
 		}
 	}

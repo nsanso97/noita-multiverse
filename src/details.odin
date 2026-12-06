@@ -10,8 +10,6 @@ import rl "vendor:raylib"
 
 SLOT :: 18 // slot body; the sprite adds a 1px ring
 PITCH :: SLOT + SP2
-PERK_P :: 16 + SP2
-WAND_W :: 30 // wand sprite column
 ICONS :: "data/ui_gfx/inventory/"
 
 // Run_Info for one save, read on a worker thread.
@@ -21,6 +19,7 @@ Detail :: struct {
 	done:   bool, // atomic
 	ok:     bool,
 	info:   Run_Info,
+	prog:   Progress_Info,
 	dir:    string,
 	gd:     ^Game_Data,
 }
@@ -38,6 +37,7 @@ detail_for :: proc(app: ^App, e: ^Entry) -> ^Detail {
 	d.thread = thread.create_and_start_with_poly_data(d, proc(d: ^Detail) {
 		context.allocator = virtual.arena_allocator(&d.arena)
 		d.info, d.ok = read_run_info(d.dir, d.gd)
+		d.prog = read_progress(d.dir, d.gd)
 		sync.atomic_store(&d.done, true)
 	})
 	app.details[strings.clone(key, heap)] = d
@@ -81,25 +81,15 @@ fmt_secs :: proc(frames: int) -> string {return fmt.tprintf("%.2f s", f32(frames
 
 // ---- slots ----
 
-// Spell slot background by action type (item_bg_*.png).
-spell_bg :: proc(app: ^App, sp: Spell_Info) -> string {
-	if app.gd == nil {return ""}
-	if d, ok := app.gd.spells[sp.id]; ok && d.type != "" {
-		return fmt.tprintf("%sitem_bg_%s.png", ICONS, d.type)
-	}
-	return ""
-}
-
 // A slot box with an icon; `empty` leaves just the box. Returns whether the cursor is over it.
-slot_el :: proc(id: string, icon: string, bg := "", gold := false, empty := false) -> bool {
+slot_el :: proc(id: string, icon: string, gold := false, empty := false) -> bool {
 	e := eid(id)
 	if empty {
-		if box(e, {w = sz_fixed(SLOT), h = sz_fixed(SLOT), paint = {kind = .Shape, shape = .Slot, c0 = COL_WHITE}}) {}
+		if box(e, {w = sz_fixed(SLOT), h = sz_fixed(SLOT), paint = {kind = .Shape, shape = .Slot, c0 = COL_SLOT_LINE}}) {}
 		return false
 	}
 	hot := hover_el(e)
-	bi := bg != "" ? sprite_idx(bg) : -1
-	if box(e, {w = sz_fixed(SLOT), h = sz_fixed(SLOT), paint = {kind = .Slot, gold = gold, bg = bi, sprite = sprite_idx(icon), hot = hot}}) {}
+	if box(e, {w = sz_fixed(SLOT), h = sz_fixed(SLOT), paint = {kind = .Slot, gold = gold, sprite = sprite_idx(icon), hot = hot}}) {}
 	return hot
 }
 
@@ -161,16 +151,78 @@ item_tip :: proc(it: Item_Info) {
 wand_cell :: proc(app: ^App, wd: ^Wand_Info, ac: []Spell_Info, wi, i: int) {
 	id := fmt.tprintf("wand.%d.%d", wi, i)
 	if i < len(ac) {
-		if slot_el(id, ac[i].icon, spell_bg(app, ac[i]), gold = true) {spell_tip(app, ac[i])}
+		if slot_el(id, ac[i].icon, gold = true) {spell_tip(app, ac[i])}
 		return
 	}
 	for sp in wd.spells {
 		if !sp.always_cast && sp.slot == i - len(ac) {
-			if slot_el(id, sp.icon, spell_bg(app, sp)) {spell_tip(app, sp)}
+			if slot_el(id, sp.icon) {spell_tip(app, sp)}
 			return
 		}
 	}
 	slot_el(id, "", empty = true)
+}
+
+// Wrapped rows of perk icons in slots, with stack counts.
+perk_grid :: proc(perks: []Perk_Info, w: i32, prefix: string) {
+	per := grid_per(w)
+	if box(ID_ANON, {dir = .Column, gap = SP2}) {
+		for r in 0 ..< grid_rows(len(perks), per) {
+			if box(ID_ANON, {h = sz_fixed(SLOT), gap = SP2}) {
+				for c in 0 ..< per {
+					i := int(i32(r) * per + c)
+					if i >= len(perks) {break}
+					p := perks[i]
+					id := eid(fmt.tprintf("%s.%d", prefix, i))
+					hot := hover_el(id)
+					cnt := p.count > 1 ? fmt.tprintf("%d", p.count) : ""
+					if box(id, {w = sz_fixed(SLOT), h = sz_fixed(SLOT), paint = {kind = .Perk, sprite = sprite_idx(p.icon), crop = strings.has_prefix(p.icon, "data/items_gfx/perks/"), text = cnt, hot = hot}}) {}
+					if hot {
+						tip_begin()
+						tip_title(p.count > 1 ? fmt.tprintf("%s x%d", p.name, p.count) : p.name, p.icon)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Small dim heading over a group of the detail pane.
+section_label :: proc(text: string) {
+	spacer(1, SP4)
+	label(text, COL_DIM)
+	spacer(1, SP2)
+}
+
+WAND_W :: 30 // fixed wand sprite area, units
+WAND_H :: 14
+
+// Wand sprite scaled to fit the fixed WAND_W x WAND_H area minus 1 unit padding (raw file size, aspect kept, nearest).
+// Returns false if the sprite is unavailable.
+wand_sprite_el :: proc(id: Id, path: string) -> bool {
+	i := sprite_idx(path)
+	if i < 0 {return false}
+	sw, sh := sprite_size(i)
+	sc := min(f32(WAND_W - 2) / f32(sw), f32(WAND_H - 2) / f32(sh))
+	if box(id, {w = sz_fixed(WAND_W), h = sz_fixed(WAND_H), paint = {kind = .Sprite_Px, sprite = i, scale = sc}}) {}
+	return true
+}
+
+// Wrapped rows of spell slots.
+spell_grid :: proc(app: ^App, spells: []Spell_Info, w: i32, prefix: string) {
+	per := grid_per(w)
+	if box(ID_ANON, {dir = .Column, gap = SP2}) {
+		for r in 0 ..< grid_rows(len(spells), per) {
+			if box(ID_ANON, {h = sz_fixed(SLOT), gap = SP2}) {
+				for c in 0 ..< per {
+					i := int(i32(r) * per + c)
+					if i >= len(spells) {break}
+					sp := spells[i]
+					if slot_el(fmt.tprintf("%s.%d", prefix, i), sp.icon) {spell_tip(app, sp)}
+				}
+			}
+		}
+	}
 }
 
 draw_run_details :: proc(app: ^App, e: ^Entry, w: i32) {
@@ -256,48 +308,16 @@ draw_run_details :: proc(app: ^App, e: ^Entry, w: i32) {
 
 	// perks
 	if len(ri.perks) > 0 {
-		spacer(1, SP4)
-		per := max((w + SP2) / PERK_P, 1)
-		rows := (i32(len(ri.perks)) + per - 1) / per
-		if box(ID_ANON, {dir = .Column, gap = SP2}) {
-			for r in 0 ..< rows {
-				if box(ID_ANON, {h = sz_fixed(16), gap = SP2}) {
-					for c in 0 ..< per {
-						i := int(r * per + c)
-						if i >= len(ri.perks) {break}
-						p := ri.perks[i]
-						id := eid(fmt.tprintf("perk.%d", i))
-						hot := hover_el(id)
-						cnt := p.count > 1 ? fmt.tprintf("%d", p.count) : ""
-						if box(id, {w = sz_fixed(16), h = sz_fixed(16), paint = {kind = .Perk, sprite = sprite_idx(p.icon), text = cnt, hot = hot}}) {}
-						if hot {
-							tip_begin()
-							tip_title(p.count > 1 ? fmt.tprintf("%s x%d", p.name, p.count) : p.name, p.icon)
-						}
-					}
-				}
-			}
-		}
+		section_label("Perks")
+		perk_grid(ri.perks, w, "perk")
 	}
 	// loose spells, then flasks and items
 	if len(ri.spells) > 0 {
-		spacer(1, SP4)
-		per := grid_per(w)
-		if box(ID_ANON, {dir = .Column, gap = SP2}) {
-			for r in 0 ..< grid_rows(len(ri.spells), per) {
-				if box(ID_ANON, {h = sz_fixed(SLOT), gap = SP2}) {
-					for c in 0 ..< per {
-						i := int(i32(r) * per + c)
-						if i >= len(ri.spells) {break}
-						sp := ri.spells[i]
-						if slot_el(fmt.tprintf("spell.%d", i), sp.icon, spell_bg(app, sp)) {spell_tip(app, sp)}
-					}
-				}
-			}
-		}
+		section_label("Spells")
+		spell_grid(app, ri.spells, w, "spell")
 	}
 	if len(ri.items) > 0 {
-		spacer(1, SP4)
+		section_label("Items")
 		per := grid_per(w)
 		if box(ID_ANON, {dir = .Column, gap = SP2}) {
 			for r in 0 ..< grid_rows(len(ri.items), per) {
@@ -311,36 +331,31 @@ draw_run_details :: proc(app: ^App, e: ^Entry, w: i32) {
 			}
 		}
 	}
-	// wands: sprite, then slots wrapping under the first slot
+	// wands: sprite column, then slots wrapping beside it; a wand's height is the taller of the two
 	for &wd, wi in ri.wands {
-		spacer(1, SP4)
+		if wi == 0 {section_label("Wands")} else {spacer(1, SP2)}
 		ac := make([dynamic]Spell_Info, context.temp_allocator)
 		nslots := max(wd.capacity, 1)
 		for sp in wd.spells {
 			if sp.always_cast {append(&ac, sp)} else {nslots = max(nslots, sp.slot + 1)}
 		}
 		n := len(ac) + nslots
-		off := i32(WAND_W + SP3)
-		per := grid_per(w, off)
+		per := grid_per(w, WAND_W + SP3)
+		wr := eid(fmt.tprintf("wand.%d", wi))
 		hover_any := false
-		if box(ID_ANON, {dir = .Column, gap = SP2}) {
-			for r in 0 ..< grid_rows(n, per) {
-				if box(ID_ANON, {h = sz_fixed(SLOT), gap = SP2}) {
-					if r == 0 {
-						wr := eid(fmt.tprintf("wand.%d", wi))
-						if box(ID_ANON, {w = sz_fixed(off - SP2), h = sz_fixed(SLOT)}) { // the gap adds SP2
-							if box(wr, {w = sz_fixed(WAND_W), h = sz_fixed(SLOT), ay = .Center}) {
-								if !sprite_el(wd.icon) {bmp_el(.Unknown, COL_DIM, WAND_W, SLOT)}
-							}
+		if box(ID_ANON, {gap = SP3}) {
+			if box(ID_ANON, {w = sz_fixed(WAND_W), h = sz_fixed(SLOT), ay = .Center}) {
+				if !wand_sprite_el(wr, wd.icon) {bmp_el(.Unknown, COL_DIM, WAND_W, SLOT)}
+			}
+			hover_any = hover_el(wr)
+			if box(ID_ANON, {dir = .Column, gap = SP2}) {
+				for r in 0 ..< grid_rows(n, per) {
+					if box(ID_ANON, {h = sz_fixed(SLOT), gap = SP2}) {
+						for c in 0 ..< per {
+							i := int(i32(r) * per + c)
+							if i >= n {break}
+							wand_cell(app, &wd, ac[:], wi, i)
 						}
-						hover_any = hover_el(wr)
-					} else {
-						spacer(off - SP2, 1)
-					}
-					for c in 0 ..< per {
-						i := int(i32(r) * per + c)
-						if i >= n {break}
-						wand_cell(app, &wd, ac[:], wi, i)
 					}
 				}
 			}

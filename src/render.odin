@@ -405,9 +405,10 @@ COL_BOX_FILL :: Color{14, 13, 12, 242}
 COL_ROW :: Color{33, 35, 50, 255}
 COL_ROW_SHADE :: Color{28, 30, 44, 255}
 COL_ROW_HOT :: Color{157, 158, 164, 255}
-COL_SLOT_FILL :: Color{54, 42, 38, 255}
+COL_SLOT_FILL :: Color{61, 48, 43, 218} // sampled from quick_inventory_box
+COL_SLOT_CAST :: Color{103, 124, 156, 255} // always-cast border: the light edge of progress_menu/grid_box.png
+COL_SLOT_CAST_FILL :: Color{34, 41, 51, 255} // always-cast fill: the body of progress_menu/grid_box.png (opaque there)
 COL_SLOT_LINE :: Color{121, 71, 56, 255}
-COL_SLOT_TICK :: Color{88, 43, 40, 255}
 COL_TIP_LINE :: Color{222, 215, 206, 255}
 COL_TIP_FILL :: Color{42, 33, 30, 235}
 COL_GREEN :: Color{135, 191, 28, 255}

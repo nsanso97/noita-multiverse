@@ -297,7 +297,7 @@ to_int :: proc(s: string) -> int {
 }
 
 // Commands:
-//   click TEXT (drawn text, an icon button name: Rename Pin Unpin More, or #ELEMENT_ID of a Clay element, listed by dump) | dblclick TEXT | shiftclick TEXT (edits number fields) | clicknth N TEXT | clickoff DX DY TEXT | clickat X Y   (units) | drag X Y X2 Y2 | hover TEXT | hoverat X Y
+//   click TEXT (drawn text, an icon button name: Rename Save More, or #ELEMENT_ID of a Clay element, listed by dump) | dblclick TEXT | shiftclick TEXT (edits number fields) | clicknth N TEXT | clickoff DX DY TEXT | clickat X Y   (units) | drag X Y X2 Y2 | hover TEXT | hoverat X Y
 //   type TEXT | key NAME [COUNT] (up down backspace delete enter escape left right home end) | scroll DY
 //   wait SECS | idle [TIMEOUT]   (until no background job) | dump | shot FILE.png | quit
 @(private = "file")

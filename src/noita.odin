@@ -34,8 +34,6 @@ mid_run :: proc(save00: string) -> bool {return os.exists(join(save00, "world", 
 is_resume_file :: proc(kind: Kind, key: string) -> bool {
 	k := key
 	switch kind {
-	case .Unlocks:
-		return true
 	case .Ew:
 		if strings.has_prefix(k, "save_state/") {return true}
 		k = strings.trim_prefix(k, "run/")

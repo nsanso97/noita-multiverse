@@ -29,7 +29,6 @@ ui_modal: bool // main window ignores input while a dialog is open
 
 Source :: enum {
 	Stored,
-	Autosave,
 	Recent,
 }
 
@@ -53,7 +52,6 @@ Row :: struct {
 short_kind :: proc(k: Kind) -> string {
 	switch k {
 	case .Run: return "run"
-	case .Unlocks: return "unlocks"
 	case .Ew: return "EW save"
 	}
 	return ""
@@ -114,7 +112,6 @@ load_action :: proc(e: ^Entry, src: Source) -> Action {
 	a := Action{type = .Load, kind = e.meta.kind, entry = e^}
 	switch src {
 	case .Stored:
-	case .Autosave: a.entry.name = fmt.tprintf("autosave %s", e.meta.created)
 	case .Recent: a.entry.name = fmt.tprintf("backup %s", e.meta.created)
 	}
 	return a
@@ -220,34 +217,9 @@ build_rows :: proc(app: ^App, kind: Kind) -> []Row {
 		for &e in es {if e.meta.kind == kind {append(&out, &e)}}
 		return out[:]
 	}
-	add_section(app, &rows, f, "stored", "Saves", .Stored, collect(app.lists.named[kind][:], kind), true, "Empty", first = true)
-	if kind != .Unlocks {
-		cur := -1
-		for g, i in app.lists.autosave {if g.run == app.live_run {cur = i}}
-		if cur < 0 && len(app.lists.autosave) > 0 {cur = 0}
-		if cur >= 0 {
-			add_section(app, &rows, f, "auto", "Autosaves", .Autosave, collect(app.lists.autosave[cur].entries[:], kind), true)
-		}
-		for g, i in app.lists.autosave {
-			if i == cur {continue}
-			add_section(app, &rows, f, fmt.tprintf("run:%s", g.run), fmt.tprintf("Run %s", run_label(g.run)), .Autosave, collect(g.entries[:], kind), false)
-		}
-	}
-	add_section(app, &rows, f, "recent", "Recent", .Recent, collect(app.lists.recent[kind][:], kind), true)
+	add_section(app, &rows, f, "recent", "Recent", .Recent, collect(app.lists.recent[kind][:], kind), true, first = true)
+	add_section(app, &rows, f, "stored", "Saves", .Stored, collect(app.lists.named[kind][:], kind), true, "Empty")
 	return rows[:]
-}
-
-run_label :: proc(run: string) -> string {
-	s := pretty_run_id(run)
-	return len(s) >= 16 ? s[5:16] : s
-}
-
-newest :: proc(rows: []Row) -> ^Row {
-	best: ^Row
-	for &r in rows {
-		if r.kind == .Item && (best == nil || r.e.meta.created > best.e.meta.created) {best = &r}
-	}
-	return best
 }
 
 ui :: proc(app: ^App) -> (act: Action) {
@@ -263,7 +235,7 @@ ui :: proc(app: ^App) -> (act: Action) {
 	if is_kind {rows = build_rows(app, kind)}
 
 	if box(eid("main"), {w = sz_fixed(gui.w), h = sz_fixed(gui.h), dir = .Column, pad = pad_all(M), gap = G}) {
-		if a := header(app, rows, is_kind, busy); a.type != .None {act = a}
+		if a := header(app, busy); a.type != .None {act = a}
 		tabs_row(app, is_kind)
 		if is_kind {
 			bw := gui.w - 2 * M
@@ -285,10 +257,10 @@ ui :: proc(app: ^App) -> (act: Action) {
 // detail, settings rows and the confirm dialog, from the same constants and text metrics as the layout.
 min_ui_size :: proc() -> (w, h: i32) {
 	pill :: proc(s: string) -> i32 {return 5 + 6 + tw(s) + SP5}
-	hdr := 2 * PAD + 2 * SP1 + pill("Noita") + pill("Proxy") + btn_w("Play") + SP2 + btn_w("Play EW") + G + tw("Autosaving...") + G + btn_w("Latest")
+	hdr := 2 * PAD + 2 * SP1 + pill("Noita") + pill("Proxy") + btn_w("Play") + SP2 + btn_w("Play EW") + G + tw("Saving...")
 	tabs: i32 = 120 + SP2 // filter
 	for t in Tab {tabs += tw(TAB_LABELS[t]) + 2 * SP4 + 2 + SP2}
-	detail := 2 * PAD + btn_w("Load") + 4 * (BTN_H + SP2) + SP2
+	detail := 2 * PAD + btn_w("Load") + btn_w("Restore progress") + 2 * (BTN_H + SP2) + 2 * SP2
 	detail = max(detail, DETAIL_MIN_W)
 	panes := LIST_MIN_W + G + detail
 	LW :: 90
@@ -312,26 +284,21 @@ status :: proc(text: string, on: bool) {
 	}
 }
 
-header :: proc(app: ^App, rows: []Row, is_kind, busy: bool) -> (act: Action) {
-	hdr := Box{w = sz_grow(), h = sz_fixed(HDR_H), pad = {PAD, PAD, 0, 0}, ay = .Center, paint = {kind = .Shape, shape = .Panel, c0 = COL_WHITE}}
+header :: proc(app: ^App, busy: bool) -> (act: Action) {
+	hdr := Box{w = sz_grow(), h = sz_fixed(HDR_H), pad = {PAD, PAD, 0, 0}, ay = .Center, paint = {kind = .Shape, shape = .Panel_Gray, c0 = COL_WHITE}}
 	if box(eid("hdr"), hdr) {
 		spacer(SP1, 1)
 		status("Noita", app.running.noita)
 		if app.settings.proxy_exe != "" || app.running.proxy {status("Proxy", app.running.proxy)}
-		spacer(SP1, 1)
+		spacer(0, 1)
+		if busy {
+			label(fmt.tprintf("%s...", app.job.label), COL_GOLD)
+			spacer(G, 1)
+		}
 		idle := !app.running.noita && !busy && app.confirm == nil
 		if button_el("Play", "Play", btn_w("Play"), .Normal, idle) {act = {type = .Play}}
 		spacer(SP2, 1)
 		if button_el("Play EW", "Play EW", btn_w("Play EW"), .Normal, idle && app.settings.proxy_exe != "" && !app.running.proxy) {act = {type = .Play, ew = true}}
-		spacer(0, 1)
-		if busy {label(fmt.tprintf("%s...", app.job.label), COL_GOLD)}
-		if is_kind {
-			spacer(G, 1)
-			latest := newest(rows)
-			_, have_live := live(app)
-			if button_el("Latest", "Latest", btn_w("Latest"), .Normal, latest != nil && have_live && !busy) {act = load_action(latest.e, latest.src)}
-			if hover_el(eid("Latest")) {tip_begin(); tip_text("Load newest")}
-		}
 	}
 	return
 }
@@ -409,12 +376,6 @@ list_pane :: proc(app: ^App, kind: Kind, lw: i32, rows: []Row, typing: bool) -> 
 	_, have_live := live(app)
 	pane := Box{w = sz_fixed(lw), h = sz_grow(), dir = .Column, pad = pad_all(PAD), gap = SP4, paint = {kind = .Shape, shape = .Panel_Gray, c0 = COL_WHITE}}
 	if box(eid("list"), pane) {
-		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(BTN_H), gap = SP2}) {
-			text_field("name", &app.name, "Name")
-			name := string(app.name.buf[:app.name.len])
-			can_save := app.job == nil && valid_name(name) && have_live && !ew_missing
-			if button_el("Save", "Save", btn_w("Save"), .Primary, can_save) {act = {type = .Save, kind = kind, name = name}}
-		}
 		// Rows stop PAD short of the scrollbar.
 		view, cont, found := scroll_extent("rows")
 		rw := lw - 2 * PAD - (found && cont > view ? SB_W + PAD : 0)
@@ -445,7 +406,7 @@ list_pane :: proc(app: ^App, kind: Kind, lw: i32, rows: []Row, typing: bool) -> 
 					}}
 				}
 			}
-			if key_pressed(.ENTER) && sel_i >= 0 && app.job == nil {act = load_action(rows[sel_i].e, rows[sel_i].src)}
+			if key_pressed(.ENTER) && sel_i >= 0 && app.job == nil && can_load(app) {act = load_action(rows[sel_i].e, rows[sel_i].src)}
 		}
 		if app.scroll_to_sel { // from last frame's rect, before the view reads its offset
 			for r in rows {
@@ -474,7 +435,7 @@ list_pane :: proc(app: ^App, kind: Kind, lw: i32, rows: []Row, typing: bool) -> 
 					id := eid(r.e.path)
 					if item_row(app, id, rw, r) {
 						now := rl.GetTime()
-						if app.click_path == r.e.path && now - app.click_time < 0.5 && app.job == nil {
+						if app.click_path == r.e.path && now - app.click_time < 0.5 && app.job == nil && can_load(app) {
 							act = load_action(r.e, r.src)
 							app.click_path = ""
 						} else {
@@ -499,14 +460,9 @@ item_row :: proc(app: ^App, id: Id, rw: i32, row: Row) -> bool {
 	it := interact(id)
 	line := selected ? COL_GOLD_LINE : it.hot ? COL_ROW_HOT : Color{}
 	rel := rel_time(e.meta.created)
-	pin: i32 = e.meta.pinned ? 5 + SP3 : 0
-	name := fit(display_name(e, row.src), rw - 3 * SP4 - pin - tw(rel))
+	name := fit(display_name(e, row.src), rw - 3 * SP4 - tw(rel))
 	if box(id, {w = sz_grow(), h = sz_fixed(ROW_H), dir = .Column, paint = {kind = .Row, c0 = COL_ROW, c1 = COL_ROW_SHADE, c2 = line}}) {
 		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(ROW_H - 2), pad = {SP4, SP4, 0, 0}, ay = .Center}) {
-			if e.meta.pinned {
-				bmp_el(.Pin, COL_GOLD, 5, ROW_H - 2)
-				spacer(SP3, 1)
-			}
 			label(name, selected || it.hot ? COL_WHITE : COL_TEXT)
 			spacer(0, 1)
 			label(rel, COL_DIM)
@@ -550,30 +506,37 @@ detail_pane :: proc(app: ^App, kind: Kind, w: i32, rows: []Row) -> (act: Action)
 				if e.meta.note != "" {tip_text(e.meta.note, COL_DIM)}
 			}
 		}
-		if e.meta.kind != .Unlocks {
+		{
 			spacer(1, SP4 - BLEED)
 			if box(ID_ANON, {w = sz_grow(), h = sz_grow(), pad = {PAD - BLEED, PAD, 0, 0}}) {
 				// Fixed content width: the bar's room is always reserved.
 				cw := iw - BLEED - SB_W - SP2
 				if scroll_view("details", {w = sz_fixed(cw + 2 * BLEED), pad = pad_all(BLEED), gap = SP1}) {
 					draw_run_details(app, e, cw)
+					draw_progress(app, e, cw)
 				}
 			}
 			spacer(1, SP4 - BLEED)
-		} else {
-			spacer(0, 0)
 		}
 		// actions
 		_, have_live := live(app)
-		ok := have_live && app.job == nil
+		ok := have_live && app.job == nil && can_load(app)
 		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(BTN_H), pad = {PAD, PAD, 0, 0}, gap = SP2}) {
 			if button_el("Load", "Load", btn_w("Load"), .Primary, ok) {act = load_action(e, src)}
+			if !can_load(app) && hover_el(eid("Load")) {tip_begin(); tip_text("Close Noita to load")}
 			if src == .Stored {
 				if icon_el("Rename", .Pencil, .Normal, app.job == nil) {act = {type = .Rename, kind = e.meta.kind, entry = e^}}
 			} else {
-				if icon_el(e.meta.pinned ? "Unpin" : "Pin", .Pin, .Normal, app.job == nil, e.meta.pinned) {act = {type = .Pin, entry = e^, pin = !e.meta.pinned}}
+				if icon_el("Save", .Save, .Normal, app.job == nil) {act = {type = .Save, kind = e.meta.kind, entry = e^}}
 			}
 			spacer(0, 1)
+			if has_progress(e^) {
+				if button_el("Restore progress", "Restore progress", btn_w("Restore progress"), .Normal, ok) {
+					act = load_action(e, src)
+					act.progress = true
+				}
+				if !can_load(app) && hover_el(eid("Restore progress")) {tip_begin(); tip_text("Close Noita to load")}
+			}
 			if icon_el("More", .Dots, .Normal, app.job == nil) {app.more_open = true}
 		}
 		spacer(1, PAD)
@@ -613,15 +576,6 @@ settings_tab :: proc(app: ^App) {
 			row("set.ew", "EW states", &app.f_ew, default_ew_state(), fw)
 			row("set.proxy", "EW proxy", &app.f_proxy, "", fw)
 			spacer(1, SP2)
-			if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
-				name("Autosave")
-				e, hot := check_el("autosave", "On", &app.f_autosave, "Off")
-				if hot {
-					a, _ := element_rect(e)
-					tip_begin(a)
-					tip_text("Copy after each of Noita's autosaves and on exit")
-				}
-			}
 			if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
 				name("UI scale")
 				number_field("set.scale", &app.f_scale, 70, 0.05, &ui_scale_edit)
