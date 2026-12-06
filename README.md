@@ -4,16 +4,22 @@ A desktop save manager for Noita (Linux and Windows) that keeps your runs and th
 
 ## What it does
 
-- Copies the live run to **Recent** after every Save & Quit (32 per kind). A run found in `save00` at start that isn't stored yet is copied too.
+- **Recent**: one list of 32 entries. Every Save & Quit is copied there, and so is the live state before a load replaces it. A run found in `save00` at start that isn't stored yet is copied too.
 - **Saves**: move any Recent entry into a named save with the Save button.
-- **Progress** (`persistent/`: unlocked and discovered spells, perks, orbs) is stored with each run and restored separately ("Restore progress"); loading a run keeps your current progress.
-- Loading only works while Noita is closed; the live state is backed up to Recent first.
-- Run details like in Noita's inventory: HP, gold, perks, spells, items, wands, plus the progress of that entry.
-- Launches Noita (Steam) or the Entangled Worlds proxy.
+- **Progress** (`persistent/`: unlocked and discovered spells, perks, orbs) is stored with each run. "Restore progress" swaps it in alone; loading a run keeps your current progress.
+- **Mods**: the enabled mod list and mod settings are part of the run. Load restores them; Restore progress doesn't.
+- Loading is blocked while Noita or the proxy runs. The app backs up the live state (run, progress, EW world) to Recent before any load.
+- Run details like in Noita's inventory: HP, gold, perks, spells, items, wands, run id, enabled mods, and the progress of that entry.
+- Entangled Worlds:
+  - EW sessions are detected automatically (via the proxy connection). Their entries get an EW icon: gold once the proxy's world (`save_state/`) is attached, gray until then.
+  - The proxy writes its world only when you Back out or close it. The app captures it then, including at app start, and attaches it to the matching run by seed.
+  - Loading an entry swaps in its world, or clears the live one.
+  - Only the host's world is saved.
+- Launching: Play through Steam or a custom command. Play EW with the proxy's default, a command matching Steam's launch options (Proton, runtime and e.g. gamescope options), or a custom one.
 
 ## Build
 
-Needs [Odin](https://odin-lang.org). Windows builds are cross-compiled from Linux.
+Needs [Odin](https://odin-lang.org). Windows builds are cross-compiled from Linux. Windows support is built but not yet tested on Windows.
 
 ```
 git submodule update --init
@@ -30,6 +36,12 @@ Stored saves live in the app data folder (changeable in Settings):
 - Windows: `%USERPROFILE%\AppData\LocalLow\noita-multiverse`
 
 `settings.json` stays in that default folder. Noita's own saves are read from `Nolla_Games_Noita/save00` (Steam/Proton path auto-detected on Linux, `LocalLow` on Windows).
+
+The Entangled Worlds proxy has no standard location, so set its path in Settings (the app never searches for it). The proxy's world (`save_state/`) is read from:
+
+- Linux: `~/.local/share/entangledworlds/save_state`
+- Windows: `%APPDATA%\quant\entangledworlds\data\save_state` (unverified)
+- Either way, `<proxy folder>/save_state` when a `proxy.ron` sits next to the proxy.
 
 ## License
 
