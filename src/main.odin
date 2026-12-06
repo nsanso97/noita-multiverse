@@ -130,6 +130,9 @@ App :: struct {
 	f_data, f_root, f_ew, f_proxy, f_install: Field,
 	f_scale:               f32,
 	f_font:                Font_Id,
+	f_noita_cmd, f_ew_cmd: Field,
+	f_noita_mode:          Noita_Launch,
+	f_ew_mode:             EW_Launch,
 }
 
 heap: runtime.Allocator
@@ -178,6 +181,10 @@ form_load :: proc(app: ^App) {
 	field_set(&app.f_install, s.noita_install)
 	app.f_scale = s.ui_scale
 	app.f_font = font_resolve(s.font, app.install_dir != "")
+	field_set(&app.f_noita_cmd, s.noita_cmd)
+	field_set(&app.f_ew_cmd, s.ew_cmd)
+	app.f_noita_mode = noita_launch(s)
+	app.f_ew_mode = ew_launch(s)
 }
 
 form_apply :: proc(app: ^App) {
@@ -191,11 +198,20 @@ form_apply :: proc(app: ^App) {
 	s.ui_scale = f32(app.f_scale)
 	delete(s.font, heap)
 	s.font = strings.clone(FONT_DEFS[app.f_font].key, heap)
+	delete(s.noita_launch, heap)
+	delete(s.noita_cmd, heap)
+	delete(s.ew_launch, heap)
+	delete(s.ew_cmd, heap)
+	s.noita_launch = strings.clone(NOITA_LAUNCH_KEYS[app.f_noita_mode], heap)
+	s.noita_cmd = strings.clone(field_str(&app.f_noita_cmd), heap)
+	s.ew_launch = strings.clone(EW_LAUNCH_KEYS[app.f_ew_mode], heap)
+	s.ew_cmd = strings.clone(field_str(&app.f_ew_cmd), heap)
 	persist_settings(app)
 	app.state = load_state(data_dir(s^), heap)
 	resolve_paths(app)
 	app.ew_seen = ew_mtime(app)
 	load_game_data(app)
+	steam_cmd_cache.at = 0
 	refresh_lists(app)
 	app_log(app, "Settings saved")
 }
@@ -444,6 +460,10 @@ can_load :: proc(app: ^App) -> bool {return load_block_reason(app.running) == ""
 request :: proc(app: ^App, a: Action) {
 	#partial switch a.type {
 	case .Load:
+		if r := load_block_reason(app.running); r != "" {
+			app_log(app, fmt.tprintf("Error: %s", r))
+			break
+		}
 		warn := make([dynamic]string, context.temp_allocator)
 		if a.entry.meta.mid_run && !a.progress {append(&warn, "On launch choose Restore")}
 		c := Confirm {
@@ -489,15 +509,36 @@ run_action :: proc(app: ^App, a: Action) {
 	if app.job != nil {return}
 	if a.type == .Play {
 		err: Err
+		how := ""
+		s := app.settings
 		if a.ew {
-			err = app.settings.proxy_exe == "" ? "proxy path not set" : launch_proxy(app.settings.proxy_exe)
+			cmd := ""
+			switch ew_launch(s) {
+			case .Default:
+			case .Steam: cmd, err = steam_cmd(app.install_dir) // built now, not from the cache
+			case .Custom: cmd = strings.trim_space(s.ew_cmd)
+			}
+			if err == nil {
+				if s.proxy_exe == "" {
+					err = "proxy path not set"
+				} else if ew_launch(s) == .Custom && cmd == "" {
+					err = "EW launch command is empty"
+				} else {
+					err = launch_proxy(s.proxy_exe, cmd)
+				}
+			}
+			how = "Started the Entangled Worlds proxy"
+		} else if noita_launch(s) == .Custom {
+			err = launch_custom(s.noita_cmd)
+			how = "Started Noita with the custom command"
 		} else {
 			err = launch_steam()
+			how = "Started Noita via Steam"
 		}
 		if e, bad := err.?; bad {
 			app_log(app, fmt.tprintf("Error: launch failed: %s", e))
 		} else {
-			app_log(app, a.ew ? "Started the Entangled Worlds proxy" : "Started Noita via Steam")
+			app_log(app, how)
 		}
 		return
 	}

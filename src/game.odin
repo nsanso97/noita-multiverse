@@ -57,9 +57,31 @@ launch_steam :: proc() -> Err {
 	}
 }
 
-launch_proxy :: proc(exe: string) -> Err {
+// `launch_cmd` ("" = the proxy's own) goes as one argv element, no shell.
+launch_proxy :: proc(exe: string, launch_cmd := "") -> Err {
 	if !os.exists(exe) {return fmt.aprintf("proxy not found: %s", exe)}
-	return spawn_detached({exe}, dir_of(exe))
+	if launch_cmd == "" {return spawn_detached({exe}, dir_of(exe))}
+	return spawn_detached({exe, "--launch-cmd", launch_cmd}, dir_of(exe))
+}
+
+// Run a user command line: split like a POSIX shell, or by Windows rules on Windows.
+launch_custom :: proc(cmd: string) -> Err {
+	when ODIN_OS == .Windows {
+		args, ok := winargs_split(cmd, context.temp_allocator)
+	} else {
+		args, ok := shlex_split(cmd, context.temp_allocator)
+	}
+	if !ok {return "command has an unterminated quote or trailing backslash"}
+	if len(args) == 0 {return "command is empty"}
+	return spawn_detached(args[:], "")
+}
+
+// The command Steam would run for Noita (for the proxy's --launch-cmd).
+steam_cmd :: proc(install_dir: string) -> (cmd: string, err: Err) {
+	if install_dir == "" {return "", "Noita install not found: set it in Settings"}
+	root, ok := steam_find_root()
+	if !ok {return "", "Steam not found"}
+	return steam_noita_command(root, install_dir)
 }
 
 // Start and reap in the background so no zombie is left.

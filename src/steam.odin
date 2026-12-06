@@ -147,13 +147,14 @@ vdf_get :: proc(n: ^Vdf, path: string) -> (val: string, ok: bool) {
 	return f.val, true
 }
 
-// Fixed Steam root candidates (no registry or process lookups); first existing one.
-steam_find_root :: proc(allocator := context.allocator) -> (root: string, ok: bool) {
-	context.allocator = allocator
+// Fixed Steam root candidates (no registry or process lookups), in priority order.
+// `libs` adds the usual stand-alone library folders (Windows `SteamLibrary`), which are not roots.
+steam_roots :: proc(libs := false) -> []string {
 	roots := make([dynamic]string, context.temp_allocator)
 	when ODIN_OS == .Windows {
 		for d in ([]string{"C", "D", "E", "F"}) {
-			for s in ([]string{"Program Files (x86)\\Steam", "Program Files\\Steam", "Steam"}) {
+			for s in ([]string{"Program Files (x86)\\Steam", "Program Files\\Steam", "Steam", "SteamLibrary"}) {
+				if s == "SteamLibrary" && !libs {continue}
 				append(&roots, strings.concatenate({d, ":\\", s}, context.temp_allocator))
 			}
 		}
@@ -166,10 +167,39 @@ steam_find_root :: proc(allocator := context.allocator) -> (root: string, ok: bo
 			append(&roots, join(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam"))
 		}
 	}
-	for r in roots {
-		if os.exists(join(r, "steamapps")) {return strings.clone(r), true}
+	return roots[:]
+}
+
+// A Steam install, not just a library folder: steamapps plus config or userdata.
+steam_root_valid :: proc(dir: string) -> bool {
+	return os.exists(join(dir, "steamapps")) && (os.exists(join(dir, "config")) || os.exists(join(dir, "userdata")))
+}
+
+// First valid root of `cands`.
+steam_pick_root :: proc(cands: []string) -> (root: string, ok: bool) {
+	for r in cands {
+		if steam_root_valid(r) {return r, true}
 	}
 	return
+}
+
+steam_find_root :: proc(allocator := context.allocator) -> (root: string, ok: bool) {
+	r := steam_pick_root(steam_roots()) or_return
+	return strings.clone(r, allocator), true
+}
+
+// Values of every `"path"` leaf in a libraryfolders.vdf (backslashes are escaped there).
+vdf_paths :: proc(s: string) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	root, ok := vdf_parse(s, context.temp_allocator)
+	if !ok {return out[:]}
+	walk :: proc(n: ^Vdf, out: ^[dynamic]string) {
+		for &c in n.kids {
+			if c.block {walk(&c, out)} else if strings.equal_fold(c.key, "path") {append(out, c.val)}
+		}
+	}
+	walk(&root, &out)
+	return out[:]
 }
 
 @(private = "file")

@@ -15,6 +15,43 @@ Settings :: struct {
 	cloud_warned:    bool,
 	ui_scale:        f32, // 0 = auto (display scale)
 	font:            string, // Font_Id key; "" = Noita's, else the embedded default
+	noita_launch:    string, // "steam" | "custom"
+	noita_cmd:       string, // shlex-split, run when noita_launch is "custom"
+	ew_launch:       string, // "default" | "steam" | "custom": the proxy's --launch-cmd
+	ew_cmd:          string,
+}
+
+Noita_Launch :: enum {
+	Steam,
+	Custom,
+}
+
+EW_Launch :: enum {
+	Default,
+	Steam,
+	Custom,
+}
+
+NOITA_LAUNCH_KEYS := [Noita_Launch]string {
+	.Steam  = "steam",
+	.Custom = "custom",
+}
+
+EW_LAUNCH_KEYS := [EW_Launch]string {
+	.Default = "default",
+	.Steam   = "steam",
+	.Custom  = "custom",
+}
+
+// Unknown or missing values fall back to the first.
+noita_launch :: proc(s: Settings) -> Noita_Launch {
+	for k, m in NOITA_LAUNCH_KEYS {if k == s.noita_launch {return m}}
+	return .Steam
+}
+
+ew_launch :: proc(s: Settings) -> EW_Launch {
+	for k, m in EW_LAUNCH_KEYS {if k == s.ew_launch {return m}}
+	return .Default
 }
 
 DEFAULT_SETTINGS :: Settings{}
@@ -74,7 +111,7 @@ data_dir :: proc(s: Settings) -> string {return s.data_dir != "" ? s.data_dir : 
 
 save_root :: proc(s: Settings) -> string {return s.noita_save_root != "" ? s.noita_save_root : detect_save_root()}
 
-ew_state :: proc(s: Settings) -> string {return s.ew_save_state != "" ? s.ew_save_state : default_ew_state()}
+ew_state :: proc(s: Settings) -> string {return s.ew_save_state != "" ? s.ew_save_state : default_ew_state(s.proxy_exe)}
 
 load_state :: proc(dir: string, allocator := context.allocator) -> State {
 	context.allocator = allocator
@@ -99,13 +136,9 @@ detect_save_root :: proc() -> string {
 	}
 }
 
-steam_libraries :: proc() -> [dynamic]string {
-	home := home_dir()
-	roots := []string {
-		join(home, ".local/share/Steam"),
-		join(home, ".steam/steam"),
-		join(home, ".var/app/com.valvesoftware.Steam/.local/share/Steam"),
-	}
+// Steam root plus the libraries in each root's libraryfolders.vdf, deduplicated.
+steam_libraries :: proc(allocator := context.allocator) -> [dynamic]string {
+	context.allocator = allocator
 	libs: [dynamic]string
 	push :: proc(libs: ^[dynamic]string, p: string) {
 		c, e := os.get_absolute_path(p, context.allocator)
@@ -113,22 +146,24 @@ steam_libraries :: proc() -> [dynamic]string {
 		for l in libs {if l == c {return}}
 		append(libs, c)
 	}
-	for root in roots {
+	for root in steam_roots(libs = true) {
 		if !os.exists(root) {continue}
 		push(&libs, root)
-		data, e := os.read_entire_file(join(root, "steamapps/libraryfolders.vdf"), context.allocator)
+		data, e := os.read_entire_file(join(root, "steamapps/libraryfolders.vdf"), context.temp_allocator)
 		if e != nil {continue}
-		for line in strings.split_lines(string(data)) {
-			// "path"		"/some/dir"
-			parts := strings.split(line, "\"")
-			if len(parts) >= 4 && parts[1] == "path" {push(&libs, parts[3])}
-		}
+		for p in vdf_paths(string(data)) {push(&libs, p)}
 	}
 	return libs
 }
 
-// Entangled Worlds keeps run state in a per-user project dir.
-default_ew_state :: proc() -> string {
+// Entangled Worlds keeps run state in a per-user project dir; with a proxy.ron next to the
+// proxy exe the proxy uses <exe folder>/save_state (noita_proxy/src/bookkeeping/save_paths.rs).
+default_ew_state :: proc(proxy_exe := "") -> string {
+	if proxy_exe != "" {
+		real, e := os.get_absolute_path(proxy_exe, context.allocator) // the proxy uses current_exe(): symlinks resolved
+		if e != nil {real = proxy_exe}
+		if os.exists(join(dir_of(real), "proxy.ron")) {return join(dir_of(real), SAVE_STATE)}
+	}
 	when ODIN_OS == .Windows {
 		d, _ := os.user_data_dir(context.allocator, roaming = true)
 		return join(d, "entangledworlds", "data", "save_state")

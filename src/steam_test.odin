@@ -172,3 +172,14 @@ steam_user_fallback_to_single_folder :: proc(t: ^testing.T) {
 	_, err = steam_user_id(f.root)
 	testing.expect(t, err != nil)
 }
+
+@(test)
+library_folders_vdf :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	src := "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"/home/u/.local/share/Steam\"\n\t\t\"label\"\t\t\"\"\n\t\t\"apps\"\n\t\t{\n\t\t\t\"881100\"\t\t\"123\"\n\t\t}\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\Games\\\\Steam Library\"\n\t\t\"apps\" { \"4\" \"5\" }\n\t}\n}\n"
+	ps := vdf_paths(src)
+	testing.expect_value(t, len(ps), 2)
+	testing.expect_value(t, ps[0], "/home/u/.local/share/Steam")
+	testing.expect_value(t, ps[1], "D:\\Games\\Steam Library")
+	testing.expect_value(t, len(vdf_paths("\"a\" {")), 0)
+}

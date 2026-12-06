@@ -113,11 +113,29 @@ check_el :: proc(name, text: string, v: ^bool, off_label := "") -> (e: Id, hot: 
 	return e, it.hot
 }
 
-// The one text input (frame, padding, caret, dimmed hint while empty). `focus` takes focus once.
-text_field :: proc(name: string, f: ^Field, hint: string, focus := false) {
+// Radio option: ring (dot while `on`) and label; returns its click. Hover like the check box.
+radio_el :: proc(name, text: string, on: bool, enabled := true) -> bool {
 	e := eid(name)
-	it := interact(e)
-	if focus {gui.focus = e.id}
+	it := interact(e, enabled)
+	line := !enabled ? COL_DISABLED : it.hot ? COL_GRAY_HOT : COL_GRAY_LINE
+	if box(e, {h = sz_fixed(BTN_H), gap = SP4, ay = .Center}) {
+		if box(ID_ANON, {w = sz_fixed(9), h = sz_fixed(9), ax = .Center, ay = .Center, paint = {kind = .Bmp, bmp = .Radio, c0 = line}}) {
+			if on {bmp_el(.Radio_Dot, enabled ? COL_GOLD : COL_DISABLED)}
+		}
+		label(text, !enabled ? COL_DISABLED : it.hot ? COL_WHITE : COL_TEXT)
+	}
+	return it.clicked
+}
+
+radio_w :: proc(text: string) -> i32 {return 9 + SP4 + tw(text)}
+
+// The one text input (frame, padding, caret, dimmed hint while empty). `focus` takes focus once.
+// Disabled: no input, drawn dim.
+text_field :: proc(name: string, f: ^Field, hint: string, focus := false, enabled := true) {
+	e := eid(name)
+	it := interact(e, enabled)
+	if !enabled && gui.focus == e.id {gui.focus = 0}
+	if focus && enabled {gui.focus = e.id}
 	r, found := element_rect(e)
 	s := string(f.buf[:f.len])
 	if it.pressed {
@@ -129,16 +147,17 @@ text_field :: proc(name: string, f: ^Field, hint: string, focus := false) {
 	if focused && (gui.blur_from == 0 || gui.blur_from == e.id) {fld_apply(f, gin_string(), gin.keys)}
 	f.caret = clamp(f.caret, 0, f.len)
 	s = string(f.buf[:f.len])
-	line := focused ? COL_GOLD_LINE : it.hot ? COL_GRAY_HOT : COL_GRAY_LINE
+	line := !enabled ? COL_DISABLED : focused ? COL_GOLD_LINE : it.hot ? COL_GRAY_HOT : COL_GRAY_LINE
+	tc := enabled ? COL_TEXT : COL_DISABLED
 	pre := s[:f.caret]
 	scroll := focused && found ? field_scroll(text_w(.Text, pre), r.w) : 0
 	if box(e, {w = sz_grow(), h = sz_fixed(BTN_H), pad = {INPUT_PAD, INPUT_PAD, 0, 0}, ay = .Center, clip_x = true, child_offset = {f32(-scroll), 0}, paint = {kind = .Boxed, shape = .Box, c0 = {0, 0, 0, 153}, c1 = line}}) {
 		if focused {
-			label(pre, COL_TEXT)
+			label(pre, tc)
 			if box(ID_ANON, {w = sz_fixed(1), h = sz_fixed(LINE_H), bg = COL_TEXT}) {}
-			label(s[f.caret:], COL_TEXT)
+			label(s[f.caret:], tc)
 		} else if f.len > 0 {
-			label(s, COL_TEXT)
+			label(s, tc)
 		}
 		if f.len == 0 && !focused {label(fit(hint, (found ? r.w : 1000) - 2 * INPUT_PAD), COL_DISABLED)}
 	}

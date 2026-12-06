@@ -306,3 +306,28 @@ found_on_start_copies_only_new_clean_runs :: proc(t: ^testing.T) {
 	found_on_start(f.store, f.live)
 	testing.expect_value(t, len(list_entries(rdir)), 2)
 }
+
+@(test)
+entry_stores_run :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("runid")
+	defer os.remove_all(f.root)
+	set_session(f, "20261206-182511")
+	_, err := backup_to_recent(f.store, f.live, {})
+	testing.expect_value(t, err, nil)
+	rec := list_entries(recent_dir(f.store))
+	testing.expect_value(t, len(rec), 1)
+	testing.expect_value(t, rec[0].meta.run, "20261206-182511")
+	re, rok := read_entry(rec[0].path) // round-trips through meta.json
+	testing.expect(t, rok)
+	testing.expect_value(t, re.meta.run, "20261206-182511")
+	// No session in world_state.xml: "unknown" (the UI hides it).
+	put(join(f.live.save00, "world_state.xml"), "<Entity />")
+	put(join(f.live.save00, "player.xml"), "player other")
+	_, err = backup_to_recent(f.store, f.live, {})
+	testing.expect_value(t, err, nil)
+	rec = list_entries(recent_dir(f.store))
+	testing.expect_value(t, rec[0].meta.run, "unknown")
+}

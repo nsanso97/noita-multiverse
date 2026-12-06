@@ -190,7 +190,7 @@ lower :: proc(s: string) -> string {return strings.to_lower(s, context.temp_allo
 add_section :: proc(app: ^App, rows: ^[dynamic]Row, f, id, title: string, src: Source, es: []^Entry, def_open: bool, hint := "", first := false) {
 	shown := make([dynamic]^Entry, context.temp_allocator)
 	for e in es {
-		if f == "" || strings.contains(lower(display_name(e, src)), f) || strings.contains(lower(e.meta.created), f) || strings.contains(lower(e.meta.note), f) {
+		if f == "" || strings.contains(lower(display_name(e, src)), f) || strings.contains(lower(e.meta.created), f) || strings.contains(lower(e.meta.note), f) || strings.contains(lower(e.meta.run), f) {
 			append(&shown, e)
 		}
 	}
@@ -289,9 +289,13 @@ header :: proc(app: ^App, busy: bool) -> (act: Action) {
 			spacer(G, 1)
 		}
 		idle := !app.running.noita && !busy && app.confirm == nil
-		if button_el("Play", "Play", btn_w("Play"), .Normal, idle) {act = {type = .Play}}
+		why := play_block(app)
+		if button_el("Play", "Play", btn_w("Play"), .Normal, idle && why == "") {act = {type = .Play}}
+		if why != "" && hover_el(eid("Play")) {tip_begin(); tip_text(why)}
 		spacer(SP2, 1)
-		if button_el("Play EW", "Play EW", btn_w("Play EW"), .Normal, idle && app.settings.proxy_exe != "" && !app.running.proxy) {act = {type = .Play, ew = true}}
+		why = play_ew_block(app)
+		if button_el("Play EW", "Play EW", btn_w("Play EW"), .Normal, idle && why == "" && !app.running.proxy) {act = {type = .Play, ew = true}}
+		if why != "" && hover_el(eid("Play EW")) {tip_begin(); tip_text(why)}
 	}
 	return
 }
@@ -398,7 +402,7 @@ list_pane :: proc(app: ^App, lw: i32, rows: []Row, typing: bool) -> (act: Action
 					}}
 				}
 			}
-			if key_pressed(.ENTER) && sel_i >= 0 && app.job == nil && can_load(app) {act = load_action(rows[sel_i].e, rows[sel_i].src)}
+			if key_pressed(.ENTER) && sel_i >= 0 && app.job == nil {act = load_action(rows[sel_i].e, rows[sel_i].src)}
 		}
 		if app.scroll_to_sel { // from last frame's rect, before the view reads its offset
 			for r in rows {
@@ -422,7 +426,7 @@ list_pane :: proc(app: ^App, lw: i32, rows: []Row, typing: bool) -> (act: Action
 					id := eid(r.e.path)
 					if item_row(app, id, rw, r) {
 						now := rl.GetTime()
-						if app.click_path == r.e.path && now - app.click_time < 0.5 && app.job == nil && can_load(app) {
+						if app.click_path == r.e.path && now - app.click_time < 0.5 && app.job == nil {
 							act = load_action(r.e, r.src)
 							app.click_path = ""
 						} else {
@@ -440,6 +444,18 @@ list_pane :: proc(app: ^App, lw: i32, rows: []Row, typing: bool) -> (act: Action
 	return
 }
 
+EW_W :: 11 // the EW icon
+
+// EW icon after a name: gold with `save_state/`, else gray. Hover says which.
+ew_icon :: proc(name: string, e: ^Entry, h: i32) {
+	has := e.meta.state_hash != ""
+	id := eid(name)
+	if box(id, {w = sz_fixed(SP3 + EW_W), h = sz_fixed(h), pad = {SP3, 0, 0, 0}, ay = .Center}) {
+		bmp_el(.EW, has ? COL_GOLD : COL_GRAY_LINE)
+	}
+	if hover_el(id) {tip_begin(); tip_text(has ? "Entangled Worlds: world saved" : "Entangled Worlds: no world saved yet")}
+}
+
 // One list row, styled like Noita's save banners: flat fill, shade strip, 1px hover outline.
 item_row :: proc(app: ^App, id: Id, rw: i32, row: Row) -> bool {
 	e := row.e
@@ -447,10 +463,11 @@ item_row :: proc(app: ^App, id: Id, rw: i32, row: Row) -> bool {
 	it := interact(id)
 	line := selected ? COL_GOLD_LINE : it.hot ? COL_ROW_HOT : Color{}
 	rel := rel_time(e.meta.created)
-	name := fit(display_name(e, row.src), rw - 3 * SP4 - tw(rel))
+	name := fit(display_name(e, row.src), rw - 3 * SP4 - tw(rel) - (e.meta.ew ? EW_W + SP3 : 0))
 	if box(id, {w = sz_grow(), h = sz_fixed(ROW_H), dir = .Column, paint = {kind = .Row, c0 = COL_ROW, c1 = COL_ROW_SHADE, c2 = line}}) {
 		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(ROW_H - 2), pad = {SP4, SP4, 0, 0}, ay = .Center}) {
 			label(name, selected || it.hot ? COL_WHITE : COL_TEXT)
+			if e.meta.ew {ew_icon(fmt.tprintf("%s.ew", e.path), e, ROW_H - 2)}
 			spacer(0, 1)
 			label(rel, COL_DIM)
 		}
@@ -479,7 +496,8 @@ detail_pane :: proc(app: ^App, w: i32, rows: []Row) -> (act: Action) {
 		rel := rel_time(e.meta.created)
 		agew := 12 + tw(rel)
 		if box(ID_ANON, {w = sz_grow(), h = sz_fixed(TXT_H), pad = {PAD, PAD, 0, 0}, ay = .Center}) {
-			label(fit(display_name(e, src), iw - agew - SP4), COL_WHITE)
+			label(fit(display_name(e, src), iw - agew - SP4 - (e.meta.ew ? EW_W + SP3 : 0)), COL_WHITE)
+			if e.meta.ew {ew_icon("detail.ew", e, TXT_H)}
 			spacer(0, 1)
 			age := eid("detail.age")
 			if box(age, {h = sz_fixed(TXT_H), ay = .Center}) {
@@ -491,6 +509,12 @@ detail_pane :: proc(app: ^App, w: i32, rows: []Row) -> (act: Action) {
 				tip_begin()
 				tip_text(e.meta.created[:min(16, len(e.meta.created))])
 				if e.meta.note != "" {tip_text(e.meta.note, COL_DIM)}
+			}
+		}
+		if e.meta.run != "" && e.meta.run != "unknown" {
+			if box(ID_ANON, {w = sz_grow(), h = sz_fixed(LINE_H), pad = {PAD, PAD, 0, 0}}) {
+				spacer(0, 1)
+				label(e.meta.run, COL_DISABLED)
 			}
 		}
 		{
@@ -569,10 +593,12 @@ settings_tab :: proc(app: ^App) {
 			dir_row("set.root", "Saves", &app.f_root, detect_save_root_cached(), fw, "Noita save folder (Nolla_Games_Noita)")
 			dir_row("set.install", "Noita", &app.f_install, app.install_dir, fw, "Noita install folder")
 			spacer(1, SP2)
-			dir_row("set.ew", "EW states", &app.f_ew, default_ew_state(), fw, "Entangled Worlds save_state folder")
+			dir_row("set.ew", "EW states", &app.f_ew, default_ew_state(field_str(&app.f_proxy)), fw, "Entangled Worlds save_state folder")
 			if row("set.proxy", "EW proxy", &app.f_proxy, "", fw, hint = "not set", browse = true) {
 				picker_open(&app.f_proxy, {title = "Entangled Worlds proxy" })
 			}
+			spacer(1, SP2)
+			launch_rows(app, fw)
 			spacer(1, SP2)
 			if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
 				name("UI scale")
@@ -588,6 +614,130 @@ settings_tab :: proc(app: ^App) {
 		}
 		if button_el("Apply", "Apply", btn_w("Apply"), .Primary) {form_apply(app)}
 	}
+}
+
+// Greedy wrap to `w` units: at spaces, else inside a long word.
+wrap_lines :: proc(s: string, w: i32) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	rest := s
+	for len(rest) > 0 {
+		n, last_sp := 0, -1
+		for n < len(rest) {
+			m := n + 1
+			for m < len(rest) && (rest[m] & 0xC0) == 0x80 {m += 1}
+			if tw(rest[:m]) > w && n > 0 {break}
+			if rest[n] == ' ' {last_sp = n}
+			n = m
+		}
+		cut := n
+		if n < len(rest) && last_sp > 0 {cut = last_sp}
+		append(&out, rest[:cut])
+		rest = rest[cut:]
+		for len(rest) > 0 && rest[0] == ' ' {rest = rest[1:]}
+	}
+	return out[:]
+}
+
+// The proxy splits --launch-cmd with POSIX rules on every OS.
+when ODIN_OS == .Windows {
+	EW_CMD_TIP :: "parsed by the proxy with POSIX quoting: use / or quote backslashes"
+} else {
+	EW_CMD_TIP :: ""
+}
+
+// Radio groups for the Play and Play EW commands. `fw` is the width right of the name column.
+launch_rows :: proc(app: ^App, fw: i32) {
+	LW :: 90
+	name :: proc(s: string) {
+		if box(ID_ANON, {w = sz_fixed(LW), h = sz_fixed(BTN_H), pad = {SP2, 0, 0, 0}, ay = .Center}) {label(s, COL_TEXT)}
+	}
+	blank :: proc() {spacer(LW, 1)}
+	// Radio plus a text field after it; true when the radio was clicked.
+	custom :: proc(id, text: string, on: bool, f: ^Field, fw: i32, tip := "") -> (clicked: bool) {
+		rw := radio_w(text)
+		clicked = radio_el(id, text, on)
+		spacer(SP3, 1)
+		if box(ID_ANON, {w = sz_fixed(fw - rw - SP3 - 2 * SP1), h = sz_fixed(BTN_H)}) {text_field(fmt.tprintf("%s.cmd", id), f, "command line", enabled = on)}
+		if tip != "" && hover_el(eid(fmt.tprintf("%s.cmd", id))) {tip_begin(); tip_text(tip)}
+		return
+	}
+	if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
+		name("Play")
+		if radio_el("set.noita.steam", "Launch through Steam", app.f_noita_mode == .Steam) {app.f_noita_mode = .Steam}
+	}
+	if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
+		blank()
+		if custom("set.noita.custom", "Custom", app.f_noita_mode == .Custom, &app.f_noita_cmd, fw) {app.f_noita_mode = .Custom}
+	}
+	spacer(1, SP2)
+	if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
+		name("Play EW")
+		if radio_el("set.ew.default", "Default", app.f_ew_mode == .Default) {app.f_ew_mode = .Default}
+	}
+	if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
+		blank()
+		if radio_el("set.ew.steam", "Match Steam's command", app.f_ew_mode == .Steam) {app.f_ew_mode = .Steam}
+	}
+	if app.f_ew_mode == .Steam {
+		cmd, err := steam_cmd_cached(app)
+		text, col := cmd, COL_DIM
+		if e, bad := err.?; bad {text, col = e, COL_RED}
+		ind := i32(9 + SP4)
+		if box(ID_ANON, {dir = .Column, pad = {u16(LW + SP1 + ind), 0, u16(SP1), u16(SP1)}}) {
+			for l in wrap_lines(text, fw - ind) {
+				if box(ID_ANON, {h = sz_fixed(LINE_H + SP1)}) {label(l, col)}
+			}
+		}
+	}
+	if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
+		blank()
+		if custom("set.ew.custom", "Custom", app.f_ew_mode == .Custom, &app.f_ew_cmd, fw, EW_CMD_TIP) {
+			app.f_ew_mode = .Custom
+			if field_str(&app.f_ew_cmd) == "" { // start from what Steam would run
+				if cmd, err := steam_cmd(app.install_dir); err == nil {field_set(&app.f_ew_cmd, cmd)}
+			}
+		}
+	}
+}
+
+// Steam's command is built from several files; once per 2 s at most (cleared on Apply).
+steam_cmd_cache: struct {
+	at:       f64,
+	cmd, err: string,
+}
+
+steam_cmd_cached :: proc(app: ^App) -> (cmd: string, err: Err) {
+	c := &steam_cmd_cache
+	now := rl.GetTime()
+	if c.at == 0 || now - c.at > 2 {
+		delete(c.cmd, heap)
+		delete(c.err, heap)
+		cm, e := steam_cmd(app.install_dir)
+		c.cmd = strings.clone(cm, heap)
+		c.err = ""
+		if m, bad := e.?; bad {c.err = strings.clone(m, heap)}
+		c.at = now
+	}
+	if c.err != "" {return c.cmd, c.err}
+	return c.cmd, nil
+}
+
+// Why Play can't start (settings), "" if it can.
+play_block :: proc(app: ^App) -> string {
+	if noita_launch(app.settings) == .Custom && strings.trim_space(app.settings.noita_cmd) == "" {return "Noita command is empty: set it in Settings"}
+	return ""
+}
+
+play_ew_block :: proc(app: ^App) -> string {
+	if app.settings.proxy_exe == "" {return "EW proxy path not set: set it in Settings"}
+	switch ew_launch(app.settings) {
+	case .Default:
+	case .Steam:
+		_, e := steam_cmd_cached(app)
+		if m, bad := e.?; bad {return m}
+	case .Custom: if strings.trim_space(app.settings.ew_cmd) == "" {return "EW launch command is empty: set it in Settings"}
+	}
+	return ""
 }
 
 // Detection scans Steam libraries; do it once per second at most.

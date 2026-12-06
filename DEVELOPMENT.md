@@ -16,8 +16,9 @@ How to build, test and investigate. What the app does and why is in `DESIGN.md`.
 | `src/saves.odin` | Stored saves: capture (run + `persistent/`), restore (run only) and `restore_progress`, hashing, Recent and its pruning, `save_from_recent` |
 | `src/noita.odin` | Noita specifics: crash-recovery marker, resume files, run id, FastLZ (`unflz`), set-piece reset |
 | `src/config.odin` | Settings and state JSON |
-| `src/game.odin`, `game_windows.odin` | Process detection, Steam/proxy launch |
-| `src/steam.odin` | Steam VDF parser, Noita launch command from Steam's config |
+| `src/game.odin`, `game_windows.odin` | Process detection, Steam/proxy/custom launch |
+| `src/shlex.odin` | Argument splitting for launch commands: `shlex_split` (POSIX shell rules) and `winargs_split` (Windows CommandLineToArgvW rules) |
+| `src/steam.odin` | Steam roots, VDF parser, Noita launch command from Steam's config |
 | `src/ew.odin`, `ew_linux.odin`, `ew_windows.odin` | EW seed decoding, seed conversion, proxy connection check (per OS: `/proc/net/tcp`, `GetExtendedTcpTable`) |
 | `src/ew_saves.odin` | EW staging (`ew-pending/`), association by seed, session flag (`ew-session.json`), load block reasons |
 | `src/fsutil.odin` | File helpers, `Err` |
