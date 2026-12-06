@@ -65,7 +65,8 @@ launch_proxy :: proc(exe: string, launch_cmd := "") -> Err {
 }
 
 // Run a user command line: split like a POSIX shell, or by Windows rules on Windows.
-launch_custom :: proc(cmd: string) -> Err {
+// Runs in the Noita install dir when known ("" = the app's own working dir).
+launch_custom :: proc(cmd: string, install_dir := "") -> Err {
 	when ODIN_OS == .Windows {
 		args, ok := winargs_split(cmd, context.temp_allocator)
 	} else {
@@ -73,7 +74,7 @@ launch_custom :: proc(cmd: string) -> Err {
 	}
 	if !ok {return "command has an unterminated quote or trailing backslash"}
 	if len(args) == 0 {return "command is empty"}
-	return spawn_detached(args[:], "")
+	return spawn_detached(args[:], install_dir)
 }
 
 // The command Steam would run for Noita (for the proxy's --launch-cmd).

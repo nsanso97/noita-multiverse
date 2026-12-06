@@ -142,18 +142,90 @@ fingerprints_equal :: proc(a, b: []File_Ref) -> bool {
 
 // Replace `target` with `new_dir` (a sibling) via renames.
 swap_in :: proc(target, new_dir: string) -> Err {
+	swap_begin(target, new_dir) or_return
+	swap_commit(target)
+	return nil
+}
+
+// As swap_in, but the old target stays as `<target>.mv-old` until swap_commit or swap_undo.
+swap_begin :: proc(target, new_dir: string) -> Err {
 	old := sibling(target, "mv-old")
-	if os.exists(old) {os.remove_all(old)}
+	recover_swap(target) or_return
 	had := os.exists(target)
 	if had {
+		if os.exists(old) {os.remove_all(old)} // target exists, so old is stale
 		if e := os.rename(target, old); e != nil {return os_err("rename", target, e)}
 	}
 	if e := os.rename(new_dir, target); e != nil {
 		if had {os.rename(old, target)}
 		return os_err("rename", new_dir, e)
 	}
-	if had {os.remove_all(old)}
 	return nil
+}
+
+swap_commit :: proc(target: string) {
+	old := sibling(target, "mv-old")
+	if os.exists(target) {os.remove_all(old)}
+}
+
+// Put the old target back after swap_begin.
+swap_undo :: proc(target: string) -> Err {
+	old := sibling(target, "mv-old")
+	if !os.exists(old) {return nil}
+	os.remove_all(target)
+	if e := os.rename(old, target); e != nil {return os_err("rename", old, e)}
+	return nil
+}
+
+// A swap cut short leaves the target missing and the only copy in `<target>.mv-old`: rename it back.
+recover_swap :: proc(target: string) -> Err {
+	old := sibling(target, "mv-old")
+	if !os.exists(target) && os.exists(old) {
+		if e := os.rename(old, target); e != nil {return os_err("rename", old, e)}
+	}
+	return nil
+}
+
+// Recover every `X.mv-old` in `dir` whose X is missing. With `clean`, also remove leftover
+// `*.mv-new` and the `*.mv-old` whose target exists. Returns the number of recoveries and removals.
+recover_dir :: proc(dir: string, clean: bool) -> (n: int) {
+	ents, e := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if e != nil {return}
+	for ent in ents {
+		switch {
+		case strings.has_suffix(ent.name, ".mv-old"):
+			target := ent.fullpath[:len(ent.fullpath) - len(".mv-old")]
+			if !os.exists(target) {
+				if os.rename(ent.fullpath, target) == nil {n += 1}
+			} else if clean && os.remove_all(ent.fullpath) == nil {
+				n += 1
+			}
+		case clean && strings.has_suffix(ent.name, ".mv-new"):
+			if os.remove_all(ent.fullpath) == nil {n += 1}
+		}
+	}
+	return
+}
+
+// App start: finish interrupted swaps in the places the app swaps into, then clear leftovers.
+// Recovery runs everywhere first, so a missing target gets its copy back before any cleanup.
+startup_recover :: proc(root: string, live: Live) -> (n: int) {
+	dirs := make([dynamic]string, context.temp_allocator)
+	append(&dirs, root)
+	if live.save00 != "" {append(&dirs, dir_of(live.save00))}
+	if live.ew_state != "" {append(&dirs, dir_of(live.ew_state))}
+	for sub in ([]string{recent_dir(root), named_dir(root)}) {
+		append(&dirs, sub)
+		ents, e := os.read_all_directory_by_path(sub, context.temp_allocator)
+		if e != nil {continue}
+		for ent in ents {
+			if ent.type == .Directory && !strings.contains(ent.name, ".mv-") {append(&dirs, join(ent.fullpath, DATA))}
+		}
+	}
+	for clean in ([]bool{false, true}) {
+		for d in dirs {n += recover_dir(d, clean)}
+	}
+	return
 }
 
 sibling :: proc(path, tag: string) -> string {

@@ -1,7 +1,10 @@
 package main
 
+import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -182,4 +185,98 @@ library_folders_vdf :: proc(t: ^testing.T) {
 	testing.expect_value(t, ps[0], "/home/u/.local/share/Steam")
 	testing.expect_value(t, ps[1], "D:\\Games\\Steam Library")
 	testing.expect_value(t, len(vdf_paths("\"a\" {")), 0)
+}
+
+@(test)
+steam_libraries_never_hold_temp_strings :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	tmp, _ := os.temp_directory(context.allocator)
+	home := join(tmp, fmt.aprintf("nmv-test-libs-%d", os.get_pid()))
+	os.remove_all(home)
+	defer os.remove_all(home)
+	steam := join(home, ".local", "share", "Steam")
+	os.make_directory_all(join(steam, "steamapps"))
+	gone := join(home, "unplugged", "SteamLibrary") // does not exist
+	put(join(steam, "steamapps", "libraryfolders.vdf"), fmt.aprintf(
+		"\"libraryfolders\" {{ \"0\" {{ \"path\" \"%s\" }} \"1\" {{ \"path\" \"%s\" }} \"2\" {{ \"path\" \"%s\" }} }}", steam, gone, gone))
+	// the list lives in its own allocator while the vdf strings come from the temp one
+	own := runtime.heap_allocator()
+	libs := steam_libraries(own, {steam})
+	defer {
+		for l in libs {delete(l, own)}
+		delete(libs)
+	}
+	free_all(context.temp_allocator)
+	testing.expect_value(t, len(libs), 2) // root and the missing one, once
+	found := false
+	for l in libs {
+		testing.expect(t, len(l) > 0)
+		if strings.has_suffix(l, "unplugged/SteamLibrary") {found = true}
+	}
+	testing.expect(t, found)
+}
+
+@(test)
+compat_dir_follows_the_game_library :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	tmp, _ := os.temp_directory(context.allocator)
+	base := join(tmp, fmt.aprintf("nmv-test-compat-%d", os.get_pid()))
+	os.remove_all(base)
+	defer os.remove_all(base)
+	root, lib2, lib3 := join(base, "Steam"), join(base, "lib2"), join(base, "lib3")
+	for l in ([]string{root, lib2, lib3}) {os.make_directory_all(join(l, "steamapps"))}
+	libs := []string{root, lib2, lib3}
+	// no compatdata anywhere: the root's path
+	testing.expect_value(t, steam_compat_dir(root, libs), join(root, "steamapps", "compatdata", NOITA_APP_ID))
+	// a stray one in the root, the real one beside the game in lib2
+	os.make_directory_all(join(root, "steamapps", "compatdata", NOITA_APP_ID))
+	os.make_directory_all(join(lib2, "steamapps", "compatdata", NOITA_APP_ID))
+	os.make_directory_all(join(lib2, "steamapps", "common", "Noita"))
+	testing.expect_value(t, steam_compat_dir(root, libs), join(lib2, "steamapps", "compatdata", NOITA_APP_ID))
+	// no library holds the game: the first that has compatdata
+	os.remove_all(join(lib2, "steamapps", "common"))
+	testing.expect_value(t, steam_compat_dir(root, libs), join(root, "steamapps", "compatdata", NOITA_APP_ID))
+	os.remove_all(join(root, "steamapps", "compatdata"))
+	testing.expect_value(t, steam_compat_dir(root, libs), join(lib2, "steamapps", "compatdata", NOITA_APP_ID))
+}
+
+when ODIN_OS != .Windows {
+	@(test)
+	steam_command_uses_compatdata_of_the_game_library :: proc(t: ^testing.T) {
+		context.allocator = context.temp_allocator
+		f := steam_fx("compat", "", false)
+		defer steam_fx_drop(f)
+		// move compatdata (with config_info) and the game to lib2
+		compat2 := join(f.lib2, "steamapps", "compatdata", NOITA_APP_ID)
+		os.make_directory_all(dir_of(compat2))
+		testing.expect_value(t, os.rename(join(f.root, "steamapps", "compatdata", NOITA_APP_ID), compat2), nil)
+		os.make_directory_all(join(f.lib2, "steamapps", "common", "Noita"))
+		cmd, err := steam_noita_command_in(f.root, f.noita, {f.root, f.lib2})
+		testing.expect_value(t, err, nil)
+		testing.expect(t, strings.contains(cmd, fmt.aprintf(`STEAM_COMPAT_DATA_PATH="%s"`, compat2)))
+		testing.expect(t, strings.contains(cmd, fmt.aprintf(`STEAM_COMPAT_CLIENT_INSTALL_PATH="%s"`, f.root)))
+	}
+}
+
+@(test)
+windows_launch_options_are_requoted :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	exe := `C:\Games\Noita\noita.exe`
+	cmd, err := steam_win_command(`"C:\Tools\wrap.exe" --x "a b" %command% -windowed "C:\p q\r.txt"`, exe)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, cmd, `"C:\\Tools\\wrap.exe" "--x" "a b" "C:\\Games\\Noita\\noita.exe" "-windowed" "C:\\p q\\r.txt"`)
+	// what the proxy's shlex reads back is what Windows would have run
+	got, ok := shlex_split(cmd)
+	want := []string{`C:\Tools\wrap.exe`, "--x", "a b", exe, "-windowed", `C:\p q\r.txt`}
+	testing.expect(t, ok && len(got) == len(want))
+	for w, i in want {testing.expect_value(t, got[i], w)}
+	// no %command%: options follow the game; no options: just the game
+	cmd, err = steam_win_command("-a -b", exe)
+	testing.expect_value(t, cmd, `"C:\\Games\\Noita\\noita.exe" "-a" "-b"`)
+	cmd, _ = steam_win_command("", exe)
+	testing.expect_value(t, cmd, `"C:\\Games\\Noita\\noita.exe"`)
+	_, err = steam_win_command(`"open %command%`, exe)
+	testing.expect(t, err != nil)
 }

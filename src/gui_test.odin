@@ -74,3 +74,15 @@ test_paint_table :: proc(t: ^testing.T) {
 	paints_reset()
 	testing.expect_value(t, paint_n, 0)
 }
+
+@(test)
+test_field_set_never_cuts :: proc(t: ^testing.T) {
+	f: Field
+	testing.expect(t, field_set(&f, "abc"))
+	long := make([]u8, len(f.buf) + 1, context.temp_allocator)
+	for &b in long {b = 'x'}
+	testing.expect(t, !field_set(&f, string(long)))
+	testing.expect_value(t, field_str(&f), "abc") // unchanged
+	testing.expect(t, field_set(&f, string(long[:len(f.buf)])))
+	testing.expect_value(t, f.len, len(f.buf))
+}

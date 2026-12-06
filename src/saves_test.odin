@@ -174,6 +174,7 @@ recent_skips_known_and_trims :: proc(t: ^testing.T) {
 	testing.expect_value(t, read(join(entry_data(rec[0]), "player.xml")), "player R2")
 
 	os.remove(join(f.live.save00, "player.xml"))
+	os.remove_all(join(f.live.save00, PERSISTENT)) // progress alone would still be backed up
 	msg, _ = backup_to_recent(f.store, f.live, {}, 2)
 	testing.expectf(t, strings.contains(msg, "empty"), "msg: %s", msg)
 }
@@ -331,3 +332,165 @@ entry_stores_run :: proc(t: ^testing.T) {
 	rec = list_entries(recent_dir(f.store))
 	testing.expect_value(t, rec[0].meta.run, "unknown")
 }
+
+@(test)
+swap_recovers_missing_target :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("swaprec")
+	defer os.remove_all(f.root)
+	target := join(f.root, "x", "target")
+	// crash between the two renames: target gone, only `.mv-old` (and a finished `.mv-new`)
+	put(join(sibling(target, "mv-old"), "f"), "old")
+	put(join(sibling(target, "mv-new"), "f"), "new")
+	testing.expect_value(t, recover_swap(target), nil)
+	testing.expect_value(t, read(join(target, "f")), "old")
+	// a swap that fails before moving anything must not delete the only copy
+	os.remove_all(target)
+	os.rename(join(f.root, "x", "nope"), join(f.root, "x", "nope2"))
+	put(join(sibling(target, "mv-old"), "f"), "old")
+	err := swap_in(target, join(f.root, "x", "missing-new"))
+	testing.expect(t, err != nil)
+	testing.expect_value(t, read(join(target, "f")), "old")
+	// a normal swap replaces and drops the old one
+	testing.expect_value(t, swap_in(target, sibling(target, "mv-new")), nil)
+	testing.expect_value(t, read(join(target, "f")), "new")
+	testing.expect(t, !os.exists(sibling(target, "mv-old")))
+}
+
+@(test)
+startup_recovers_then_cleans :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("startrec")
+	defer os.remove_all(f.root)
+	_, e := save_named(f.store, f.live, "a", false)
+	testing.expect_value(t, e, nil)
+	save_named(f.store, f.live, "b", false)
+	// save00 lost to a crash; "a" has a stale old copy and an unfinished new one
+	os.rename(f.live.save00, sibling(f.live.save00, "mv-old"))
+	os.rename(join(named_dir(f.store), "a"), join(named_dir(f.store), "a.mv-old"))
+	put(join(named_dir(f.store), "a.mv-new", "junk"), "x")
+	copy_all(join(named_dir(f.store), "b"), join(named_dir(f.store), "b.mv-old"))
+	put(join(f.live.ew_state, "..", "save_state.mv-new", "junk"), "x")
+	n := startup_recover(f.store, f.live)
+	testing.expect(t, n >= 4)
+	testing.expect_value(t, read(join(f.live.save00, "player.xml")), "player A")
+	testing.expect(t, os.exists(join(named_dir(f.store), "a", META)))
+	testing.expect(t, !os.exists(join(named_dir(f.store), "a.mv-old")))
+	testing.expect(t, !os.exists(join(named_dir(f.store), "a.mv-new")))
+	testing.expect(t, !os.exists(join(named_dir(f.store), "b.mv-old")))
+	testing.expect(t, os.exists(join(named_dir(f.store), "b", META)))
+	testing.expect(t, !os.exists(sibling(f.live.ew_state, "mv-new")))
+	testing.expect(t, !os.exists(sibling(f.live.save00, "mv-old")))
+}
+
+@(test)
+backup_when_only_progress_or_state_remains :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("bkprog")
+	defer os.remove_all(f.root)
+	// death: no player.xml, no run, but progress and a proxy state are left
+	os.remove(join(f.live.save00, "player.xml"))
+	os.remove_all(join(f.live.save00, "world"))
+	os.remove(join(f.live.save00, "mod_config.xml"))
+	testing.expect(t, !has_run(f.live))
+	_, err := backup_to_recent(f.store, f.live, {}, state = true)
+	testing.expect_value(t, err, nil)
+	rec := list_entries(recent_dir(f.store))
+	testing.expect_value(t, len(rec), 1)
+	testing.expect(t, os.exists(join(entry_data(rec[0]), PERSISTENT, "flags", "f1")))
+	testing.expect(t, has_state(rec[0]))
+	// only save_state/ left
+	os.remove_all(join(f.live.save00, PERSISTENT))
+	put(join(f.live.ew_state, "state.bin"), "ew B")
+	_, err = backup_to_recent(f.store, f.live, {}, state = true)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, len(list_entries(recent_dir(f.store))), 2)
+	// nothing at all: no backup
+	os.remove_all(f.live.ew_state)
+	msg, _ := backup_to_recent(f.store, f.live, {}, state = true)
+	testing.expect_value(t, msg, "Live state empty, no backup needed")
+}
+
+when ODIN_OS == .Linux {
+	@(test)
+	restore_puts_back_state_when_run_swap_fails :: proc(t: ^testing.T) {
+		arena := new_arena()
+		defer drop_arena(arena)
+		context.allocator = virtual.arena_allocator(arena)
+		f := fx("restfail")
+		blocker := join(sibling(f.live.save00, "mv-old"), "sub")
+		defer {
+			os.chmod(blocker, os.Permissions_Default_Directory)
+			os.remove_all(f.root)
+		}
+		save_named(f.store, f.live, "a", false)
+		data := join(named_dir(f.store), "a", DATA)
+		put(join(data, SAVE_STATE, "state.bin"), "ew from a")
+		set_run(f, "B")
+		// the run swap can't move save00 aside: a stale, undeletable save00.mv-old is in the way
+		put(join(blocker, "f"), "x")
+		os.chmod(blocker, os.perm_number(0o555))
+		err := restore(f.live, data)
+		testing.expect(t, err != nil)
+		testing.expect_value(t, read(join(f.live.ew_state, "state.bin")), "ew A")
+		testing.expect_value(t, read(join(f.live.save00, "player.xml")), "player B")
+	}
+}
+
+@(test)
+entries_order_by_unix_time_not_local_string :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("order")
+	defer os.remove_all(f.root)
+	dir := recent_dir(f.store)
+	// DST fall-back: the later entry has the earlier local string
+	save_json(join(dir, "a", META), Meta{created = "2026-11-01 01:50:00", created_unix = 1000})
+	save_json(join(dir, "b", META), Meta{created = "2026-11-01 01:10:00", created_unix = 2000})
+	// an old meta without created_unix falls back to the string (local_offset 0 in tests)
+	save_json(join(dir, "c", META), Meta{created = "1970-01-01 00:00:10"})
+	es := list_entries(dir)
+	testing.expect_value(t, len(es), 3)
+	testing.expect_value(t, es[0].name, "b")
+	testing.expect_value(t, es[1].name, "a")
+	testing.expect_value(t, es[2].name, "c")
+	testing.expect_value(t, entry_time(es[2].meta), 10)
+	// capture stores it
+	m, _ := save_named(f.store, f.live, "n", false)
+	testing.expect(t, m.created_unix > 1_700_000_000)
+}
+
+@(test)
+verified_backup_matches_its_hash :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("verified")
+	defer os.remove_all(f.root)
+	_, err := backup_to_recent(f.store, f.live, {}, label = "Save & Quit", check = true)
+	testing.expect_value(t, err, nil)
+	rec := list_entries(recent_dir(f.store))
+	testing.expect_value(t, len(rec), 1)
+	h, _ := live_hash(f.live, false)
+	testing.expect_value(t, rec[0].meta.hash, h)
+	dh, _, _ := data_hashes(entry_data(rec[0]))
+	testing.expect_value(t, dh, h)
+	msg, _ := backup_to_recent(f.store, f.live, {}, check = true)
+	testing.expect_value(t, msg, "Live state already in Recent")
+	// the start check dedupes against the same copy
+	msg, _ = found_on_start(f.store, f.live)
+	testing.expect(t, strings_has(msg, "already stored"))
+	os.remove_all(recent_dir(f.store))
+	msg, err = found_on_start(f.store, f.live)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, len(list_entries(recent_dir(f.store))), 1)
+}
+
+strings_has :: proc(s, sub: string) -> bool {return strings.contains(s, sub)}

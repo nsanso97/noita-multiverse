@@ -48,6 +48,11 @@ live_has_state :: proc(live: Live) -> bool {return live.ew_state != "" && len(ch
 // until its first Save & Quit, but gets the autosave marker within 3 min.
 has_run :: proc(live: Live) -> bool {return os.exists(join(live.save00, "player.xml")) || mid_run(live.save00)}
 
+// Anything worth a backup: a run, progress, or (with `state`) save_state/ files.
+has_content :: proc(live: Live, state: bool) -> bool {
+	return has_run(live) || len(children(join(live.save00, PERSISTENT), "")) > 0 || (state && live_has_state(live))
+}
+
 live_hash :: proc(live: Live, state: bool) -> (hash: string, err: Err) {
 	items := live_items(live, state) or_return
 	return hash_items(items[:])
@@ -55,19 +60,37 @@ live_hash :: proc(live: Live, state: bool) -> (hash: string, err: Err) {
 
 // Write `data` (a stored save's data dir) into the live state: the run, and save_state/ if the entry
 // has one, else an empty live save_state/. A run load keeps the live persistent/.
+// Both copies are built first; save_state/ is swapped first and put back if the run swap fails.
 restore :: proc(live: Live, data: string) -> Err {
 	has := os.exists(join(data, SAVE_STATE))
 	if has && live.ew_state == "" {return "Entangled Worlds save_state path not set"}
 	incoming: [dynamic]Item
 	for it in children(data, "") {if is_run(it.rel) {append(&incoming, it)}}
-	restore_save00(live, false, incoming[:]) or_return
-	if live.ew_state != "" && (has || os.exists(live.ew_state)) {
-		tmp := sibling(live.ew_state, "mv-new")
-		fresh_dir(tmp) or_return
-		if has {copy_items(children(join(data, SAVE_STATE), "")[:], tmp) or_return}
-		mkdir_all(dir_of(live.ew_state)) or_return
-		return swap_in(live.ew_state, tmp)
+	tmp00 := prepare_save00(live, false, incoming[:]) or_return
+	with_state := live.ew_state != "" && (has || os.exists(live.ew_state))
+	tmp_state := ""
+	if with_state {
+		tmp_state = sibling(live.ew_state, "mv-new")
+		err := fresh_dir(tmp_state)
+		if err == nil && has {err = copy_items(children(join(data, SAVE_STATE), "")[:], tmp_state)}
+		if err == nil {err = mkdir_all(dir_of(live.ew_state))}
+		if err == nil {err = swap_begin(live.ew_state, tmp_state)}
+		if err != nil {
+			os.remove_all(tmp00)
+			os.remove_all(tmp_state)
+			return err
+		}
 	}
+	if err := swap_in(live.save00, tmp00); err != nil {
+		os.remove_all(tmp00)
+		if with_state {
+			if uerr := swap_undo(live.ew_state); uerr != nil {
+				return fmt.aprintf("%s; and the previous save_state/ could not be put back (%s): it is at %s", err, uerr, sibling(live.ew_state, "mv-old"))
+			}
+		}
+		return err
+	}
+	if with_state {swap_commit(live.ew_state)}
 	return nil
 }
 
@@ -80,20 +103,31 @@ has_progress :: proc(e: Entry) -> bool {return os.exists(join(entry_data(e), PER
 
 // Build a new save00 from the live entries we keep plus `incoming`, then swap it in.
 restore_save00 :: proc(live: Live, progress: bool, incoming: []Item) -> Err {
-	tmp := sibling(live.save00, "mv-new")
+	tmp := prepare_save00(live, progress, incoming) or_return
+	if e := swap_in(live.save00, tmp); e != nil {
+		os.remove_all(tmp)
+		return e
+	}
+	return nil
+}
+
+// The new save00 beside the live one, not yet swapped in. Removed again on error.
+prepare_save00 :: proc(live: Live, progress: bool, incoming: []Item) -> (tmp: string, err: Err) {
+	tmp = sibling(live.save00, "mv-new")
 	fresh_dir(tmp) or_return
 	keep: [dynamic]Item
 	for it in children(live.save00, "") {
 		replaced := progress ? it.rel == PERSISTENT : is_run(it.rel)
 		if !replaced {append(&keep, it)}
 	}
-	copy_items(keep[:], tmp) or_return
-	copy_items(incoming, tmp) or_return
-	return swap_in(live.save00, tmp)
+	if e := copy_items(keep[:], tmp); e != nil {os.remove_all(tmp); return "", e}
+	if e := copy_items(incoming, tmp); e != nil {os.remove_all(tmp); return "", e}
+	return tmp, nil
 }
 
 Meta :: struct {
-	created:  string,
+	created:  string, // local time, for display
+	created_unix: i64, // UTC seconds, for ordering; 0 in old entries
 	hash:     string, // run + progress + save_state/
 	run_hash: string, // run + progress; "" in old entries (then hash)
 	note:     string,
@@ -157,11 +191,22 @@ list_entries :: proc(dir: string) -> [dynamic]Entry {
 		if ent.type != .Directory || strings.contains(ent.name, ".mv-") {continue}
 		if en, ok := read_entry(ent.fullpath); ok {append(&out, en)}
 	}
-	slice.sort_by(out[:], proc(a, b: Entry) -> bool {
-		if a.meta.created != b.meta.created {return a.meta.created > b.meta.created}
-		return a.name > b.name
-	})
+	slice.sort_by(out[:], entry_newer)
 	return out
+}
+
+// UTC seconds of an entry; old metas without `created_unix` parse the local `created`.
+entry_time :: proc(m: Meta) -> i64 {
+	if m.created_unix != 0 {return m.created_unix}
+	t, ok := parse_created(m.created)
+	if !ok {return 0}
+	return time.to_unix_seconds(t) - i64(local_offset / time.Second)
+}
+
+entry_newer :: proc(a, b: Entry) -> bool {
+	ta, tb := entry_time(a.meta), entry_time(b.meta)
+	if ta != tb {return ta > tb}
+	return a.name > b.name
 }
 
 RETRIES :: 3
@@ -207,7 +252,12 @@ read_world_seed :: proc(save00, run: string) -> (seed: u32, ok: bool) {
 // Hashes of an entry's data: with save_state/, and run + progress alone.
 data_hashes :: proc(data: string) -> (hash, run_hash: string, err: Err) {
 	all := children(data, "")
-	hash = hash_items(all[:]) or_return
+	return items_hashes(all[:])
+}
+
+// As data_hashes for the top-level items of an entry's data dir.
+items_hashes :: proc(all: []Item) -> (hash, run_hash: string, err: Err) {
+	hash = hash_items(all) or_return
 	run: [dynamic]Item
 	for it in all {if it.rel != SAVE_STATE {append(&run, it)}}
 	run_hash = len(run) == len(all) ? hash : hash_items(run[:]) or_return
@@ -225,7 +275,7 @@ capture :: proc(live: Live, dest: string, check: bool, note: string, ew := false
 		os.remove_all(tmp)
 		return {}, e
 	}
-	meta = Meta{created = now_str(), note = note}
+	meta = Meta{created = now_str(), created_unix = time.to_unix_seconds(time.now()), note = note}
 	meta.hash, meta.run_hash = data_hashes(data) or_return
 	meta.run = run_id(data)
 	meta.mid_run = mid_run(data)
@@ -253,10 +303,26 @@ save_from_recent :: proc(root: string, e: Entry, name: string) -> Err {
 
 RECENT_LIMIT :: 32 // entries kept
 
+// Name of a stored entry whose key is `key`: any in Saves, and in Recent the newest (all with `recent_all`), not `skip`.
+stored_dup :: proc(root, key: string, state, recent_all: bool, skip := "") -> (name: string, found: bool) {
+	for e in list_entries(named_dir(root)) {
+		if entry_key(e.meta, state) == key {return e.name, true}
+	}
+	n := 0
+	for e in list_entries(recent_dir(root)) {
+		if e.name == skip {continue}
+		if !recent_all && n > 0 {break}
+		n += 1
+		if entry_key(e.meta, state) == key {return e.name, true}
+	}
+	return
+}
+
 // Back up the live state to Recent unless it is empty or already stored unchanged.
 // `ew`: the session was EW. `state`: a load's backup, which includes the live save_state/ if it has files.
-backup_to_recent :: proc(root: string, live: Live, loaded: Loaded, limit := RECENT_LIMIT, label := "", ew := false, state := false) -> (msg: string, err: Err) {
-	if !has_run(live) {return "Live state empty, no backup needed", nil}
+// `check`: the game may be writing (Save & Quit): the copy is verified, and the dedupe uses its hash.
+backup_to_recent :: proc(root: string, live: Live, loaded: Loaded, limit := RECENT_LIMIT, label := "", ew := false, state := false, check := false) -> (msg: string, err: Err) {
+	if !has_content(live, state) {return "Live state empty, no backup needed", nil}
 	with := state && live_has_state(live)
 	hash := live_hash(live, with) or_return
 	for e in list_entries(named_dir(root)) {
@@ -271,7 +337,14 @@ backup_to_recent :: proc(root: string, live: Live, loaded: Loaded, limit := RECE
 	}
 	mkdir_all(dir) or_return
 	stamp := unique_stamp(dir)
-	capture(live, join(dir, stamp), false, note, ew, with) or_return
+	dest := join(dir, stamp)
+	meta := capture(live, dest, check, note, ew, with) or_return
+	if check && entry_key(meta, with) != hash { // the live files moved on after hashing: judge the verified copy
+		if name, dup := stored_dup(root, entry_key(meta, with), with, false, stamp); dup {
+			os.remove_all(dest)
+			return fmt.aprintf("Live state unchanged from %q, no backup needed", name), nil
+		}
+	}
 	prune_recent(list_entries(dir)[:], max(limit, 1))
 	return fmt.aprintf("Backed up live run to Recent (%s)", stamp), nil
 }
@@ -280,15 +353,18 @@ backup_to_recent :: proc(root: string, live: Live, loaded: Loaded, limit := RECE
 found_on_start :: proc(root: string, live: Live, ew := false) -> (msg: string, err: Err) {
 	if !os.exists(join(live.save00, "player.xml")) || mid_run(live.save00) {return "Start check: no clean run in save00", nil}
 	hash := live_hash(live, false) or_return
-	for dir in ([]string{named_dir(root), recent_dir(root)}) {
-		for e in list_entries(dir) {
-			if entry_key(e.meta, false) == hash {return fmt.aprintf("Start check: live run already stored as %q", e.name), nil}
-		}
-	}
+	if name, dup := stored_dup(root, hash, false, true); dup {return fmt.aprintf("Start check: live run already stored as %q", name), nil}
 	dir := recent_dir(root)
 	mkdir_all(dir) or_return
 	stamp := unique_stamp(dir)
-	capture(live, join(dir, stamp), false, "", ew) or_return
+	dest := join(dir, stamp)
+	meta := capture(live, dest, true, "", ew) or_return
+	if entry_key(meta, false) != hash { // verified copy differs from what was hashed
+		if name, dup := stored_dup(root, entry_key(meta, false), false, true, stamp); dup {
+			os.remove_all(dest)
+			return fmt.aprintf("Start check: live run already stored as %q", name), nil
+		}
+	}
 	prune_recent(list_entries(dir)[:], RECENT_LIMIT)
 	return fmt.aprintf("Found a run on start, copied to Recent (%s)", stamp), nil
 }

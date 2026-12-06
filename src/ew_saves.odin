@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strings"
 
 // Entangled Worlds state in the save model: the staged proxy save_state/, its association
 // with entries by seed, the in-progress session flag and the migration of the old EW lists.
@@ -45,18 +46,33 @@ stage_pending :: proc(root, ew_state: string) -> Err {
 }
 
 // Put the staged state into entry `e`, replacing its save_state/, and update its meta.
+// Hashes come from the staged copy before the swap; the swap is undone if the meta can't be written.
 attach_state :: proc(root: string, e: Entry) -> Err {
 	src := join(pending_dir(root), SAVE_STATE)
-	dst := join(entry_data(e), SAVE_STATE)
+	data := entry_data(e)
+	dst := join(data, SAVE_STATE)
 	tmp := sibling(dst, "mv-new")
 	os.remove_all(tmp)
-	copy_all(src, tmp) or_return
-	swap_in(dst, tmp) or_return
+	if err := copy_all(src, tmp); err != nil {os.remove_all(tmp); return err}
 	m := e.meta
-	m.hash, m.run_hash = data_hashes(entry_data(e)) or_return
-	m.ew_seed, _ = ew_read_seed(join(dst, RUN_INFO))
-	m.state_hash = hash_items(children(dst, "")[:]) or_return
-	return save_json(join(e.path, META), m)
+	items: [dynamic]Item
+	for it in children(data, "") {if it.rel != SAVE_STATE && !strings.contains(it.rel, ".mv-") {append(&items, it)}}
+	append(&items, Item{SAVE_STATE, tmp})
+	hh, hr, herr := items_hashes(items[:])
+	sh, serr := hash_items(children(tmp, "")[:])
+	if herr != nil || serr != nil {
+		os.remove_all(tmp)
+		return herr != nil ? herr : serr
+	}
+	m.hash, m.run_hash, m.state_hash = hh, hr, sh
+	m.ew_seed, _ = ew_read_seed(join(tmp, RUN_INFO))
+	if err := swap_begin(dst, tmp); err != nil {os.remove_all(tmp); return err}
+	if err := save_json(join(e.path, META), m); err != nil {
+		if uerr := swap_undo(dst); uerr != nil {return fmt.aprintf("%s; %s", err, uerr)}
+		return err
+	}
+	swap_commit(dst)
+	return nil
 }
 
 // App start: stage the live save_state/ unless an entry or the staged state already holds it.
@@ -80,15 +96,20 @@ attach_pending :: proc(root: string) -> (msg: string, err: Err) {
 	all: [dynamic]Entry
 	append(&all, ..list_entries(named_dir(root))[:])
 	append(&all, ..list_entries(recent_dir(root))[:])
-	slice.sort_by(all[:], proc(a, b: Entry) -> bool {
-		if a.meta.created != b.meta.created {return a.meta.created > b.meta.created}
-		return a.name > b.name
-	})
+	slice.sort_by(all[:], entry_newer)
 	for e in all {
 		if !e.meta.ew || !e.meta.has_seed || e.meta.seed != want {continue}
-		attach_state(root, e) or_return
-		os.remove_all(pending_dir(root))
-		return fmt.aprintf("Attached the Entangled Worlds state to %q", e.name), nil
+		note := ""
+		if p.state_hash != "" && e.meta.state_hash == p.state_hash { // already attached: only a leftover pending
+			note = fmt.aprintf("The Entangled Worlds state is already attached to %q", e.name)
+		} else {
+			attach_state(root, e) or_return
+			note = fmt.aprintf("Attached the Entangled Worlds state to %q", e.name)
+		}
+		if re := os.remove_all(pending_dir(root)); re != nil {
+			return fmt.aprintf("%s. Could not remove the staged copy: %s", note, os.error_string(re)), nil
+		}
+		return note, nil
 	}
 	return
 }

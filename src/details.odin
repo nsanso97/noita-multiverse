@@ -59,6 +59,30 @@ poll_details :: proc(app: ^App) {
 	}
 }
 
+// Drop details of entries no longer listed (deleted, renamed, pruned). A still-running read stays
+// until the next call.
+prune_details :: proc(app: ^App) {
+	keep := make(map[string]bool, context.temp_allocator)
+	for &e in app.lists.named {keep[detail_key(&e)] = true}
+	for &e in app.lists.recent {keep[detail_key(&e)] = true}
+	drop := make([dynamic]string, context.temp_allocator)
+	for k, d in app.details {
+		if k in keep {continue}
+		if d.thread != nil {
+			if !sync.atomic_load(&d.done) {continue}
+			thread.join(d.thread)
+			thread.destroy(d.thread)
+		}
+		virtual.arena_destroy(&d.arena)
+		free(d, heap)
+		append(&drop, k)
+	}
+	for k in drop {
+		key, _ := delete_key(&app.details, k)
+		delete(key, heap)
+	}
+}
+
 // Forget everything read (new game data or settings).
 clear_details :: proc(app: ^App) {
 	for k, d in app.details {

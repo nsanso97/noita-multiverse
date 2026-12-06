@@ -3,6 +3,8 @@ package main
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
+import "core:thread"
 import "core:time"
 import fp "filepicker"
 import rl "vendor:raylib"
@@ -288,12 +290,14 @@ header :: proc(app: ^App, busy: bool) -> (act: Action) {
 			label(fmt.tprintf("%s...", app.job.label), COL_GOLD)
 			spacer(G, 1)
 		}
-		idle := !app.running.noita && !busy && app.confirm == nil
+		starting := launch_cooling(app, rl.GetTime())
+		idle := !app.running.noita && !busy && app.confirm == nil && !starting
 		why := play_block(app)
+		if starting {why = "Starting..."}
 		if button_el("Play", "Play", btn_w("Play"), .Normal, idle && why == "") {act = {type = .Play}}
 		if why != "" && hover_el(eid("Play")) {tip_begin(); tip_text(why)}
 		spacer(SP2, 1)
-		why = play_ew_block(app)
+		why = starting ? "Starting..." : play_ew_block(app)
 		if button_el("Play EW", "Play EW", btn_w("Play EW"), .Normal, idle && why == "" && !app.running.proxy) {act = {type = .Play, ew = true}}
 		if why != "" && hover_el(eid("Play EW")) {tip_begin(); tip_text(why)}
 	}
@@ -680,8 +684,8 @@ launch_rows :: proc(app: ^App, fw: i32) {
 		if radio_el("set.ew.steam", "Match Steam's command", app.f_ew_mode == .Steam) {app.f_ew_mode = .Steam}
 	}
 	if app.f_ew_mode == .Steam {
-		cmd, err := steam_cmd_cached(app)
-		text, col := cmd, COL_DIM
+		cmd, err, ready := steam_cmd_cached()
+		text, col := ready ? cmd : "Reading Steam's command...", COL_DIM
 		if e, bad := err.?; bad {text, col = e, COL_RED}
 		ind := i32(9 + SP4)
 		if box(ID_ANON, {dir = .Column, pad = {u16(LW + SP1 + ind), 0, u16(SP1), u16(SP1)}}) {
@@ -695,32 +699,81 @@ launch_rows :: proc(app: ^App, fw: i32) {
 		if custom("set.ew.custom", "Custom", app.f_ew_mode == .Custom, &app.f_ew_cmd, fw, EW_CMD_TIP) {
 			app.f_ew_mode = .Custom
 			if field_str(&app.f_ew_cmd) == "" { // start from what Steam would run
-				if cmd, err := steam_cmd(app.install_dir); err == nil {field_set(&app.f_ew_cmd, cmd)}
+				if cmd, err := steam_cmd(app.install_dir); err == nil {
+					if !field_set(&app.f_ew_cmd, cmd) {
+						app_log(app, fmt.tprintf("Error: Steam command too long for the Custom field (%d bytes, max %d)", len(cmd), len(app.f_ew_cmd.buf)))
+					}
+				}
 			}
 		}
 	}
 }
 
-// Steam's command is built from several files; once per 2 s at most (cleared on Apply).
-steam_cmd_cache: struct {
-	at:       f64,
-	cmd, err: string,
+// Steam's command is built from several files, so a worker reads them on each poll tick (when the
+// header or settings need it) and the UI only reads the cache. Apply invalidates it.
+Steam_Cmd_Job :: struct {
+	thread:   ^thread.Thread,
+	install:  string, // heap copy
+	gen:      int, // cache generation when started
+	cmd, err: string, // heap, written by the worker
+	done:     bool,
 }
 
-steam_cmd_cached :: proc(app: ^App) -> (cmd: string, err: Err) {
+steam_cmd_cache: struct {
+	have:     bool,
+	gen:      int, // bumped by invalidate; results of older generations are dropped
+	cmd, err: string, // heap, main thread only
+	job:      ^Steam_Cmd_Job,
+}
+
+steam_cmd_invalidate :: proc() {
+	steam_cmd_cache.gen += 1
+	steam_cmd_cache.have = false
+}
+
+// Joins a finished worker and takes its result; main thread, each frame.
+steam_cmd_poll :: proc() {
 	c := &steam_cmd_cache
-	now := rl.GetTime()
-	if c.at == 0 || now - c.at > 2 {
+	j := c.job
+	if j == nil || !sync.atomic_load(&j.done) {return}
+	thread.join(j.thread)
+	thread.destroy(j.thread)
+	if j.gen == c.gen {
 		delete(c.cmd, heap)
 		delete(c.err, heap)
-		cm, e := steam_cmd(app.install_dir)
-		c.cmd = strings.clone(cm, heap)
-		c.err = ""
-		if m, bad := e.?; bad {c.err = strings.clone(m, heap)}
-		c.at = now
+		c.cmd, c.err, c.have = j.cmd, j.err, true
+	} else {
+		delete(j.cmd, heap)
+		delete(j.err, heap)
 	}
-	if c.err != "" {return c.cmd, c.err}
-	return c.cmd, nil
+	delete(j.install, heap)
+	free(j, heap)
+	c.job = nil
+}
+
+// Starts a refresh when the command is wanted and none runs; main thread, each poll tick.
+steam_cmd_tick :: proc(app: ^App) {
+	c := &steam_cmd_cache
+	if c.job != nil || (ew_launch(app.settings) != .Steam && app.f_ew_mode != .Steam) {return}
+	j := new(Steam_Cmd_Job, heap)
+	j.install = strings.clone(app.install_dir, heap)
+	j.gen = c.gen
+	j.thread = thread.create_and_start_with_poly_data(j, proc(j: ^Steam_Cmd_Job) {
+		context.allocator = heap
+		cm, e := steam_cmd(j.install)
+		j.cmd = strings.clone(cm, heap)
+		if m, bad := e.?; bad {j.err = strings.clone(m, heap)}
+		sync.atomic_store(&j.done, true)
+	})
+	c.job = j
+}
+
+// The cached command and error; `ready` is false until the first read finished.
+steam_cmd_cached :: proc() -> (cmd: string, err: Err, ready: bool) {
+	c := &steam_cmd_cache
+	if !c.have {return "", nil, false}
+	if c.err != "" {return c.cmd, c.err, true}
+	return c.cmd, nil, true
 }
 
 // Why Play can't start (settings), "" if it can.
@@ -734,7 +787,7 @@ play_ew_block :: proc(app: ^App) -> string {
 	switch ew_launch(app.settings) {
 	case .Default:
 	case .Steam:
-		_, e := steam_cmd_cached(app)
+		_, e, _ := steam_cmd_cached()
 		if m, bad := e.?; bad {return m}
 	case .Custom: if strings.trim_space(app.settings.ew_cmd) == "" {return "EW launch command is empty: set it in Settings"}
 	}

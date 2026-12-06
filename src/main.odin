@@ -13,6 +13,10 @@ import rl "vendor:raylib"
 import "vendor:raylib/rlgl"
 
 POLL_SECS :: 2.0
+LAUNCH_COOLDOWN :: 10.0 // seconds the Play buttons stay off after a launch
+
+// A launch was just made and no poll has seen the game yet.
+launch_cooling :: proc(app: ^App, now: f64) -> bool {return now < app.launch_until}
 
 Tab :: enum {
 	Runs,
@@ -88,7 +92,13 @@ Field :: struct {
 	caret: int, // Clay text fields only
 }
 
-field_set :: proc(f: ^Field, s: string) {f.len = copy(f.buf[:], s); f.caret = f.len}
+// False, and the field unchanged, when `s` doesn't fit: never cut.
+field_set :: proc(f: ^Field, s: string) -> bool {
+	if len(s) > len(f.buf) {return false}
+	f.len = copy(f.buf[:], s)
+	f.caret = f.len
+	return true
+}
 field_str :: proc(f: ^Field) -> string {return strings.trim_space(string(f.buf[:f.len]))}
 
 App :: struct {
@@ -118,6 +128,7 @@ App :: struct {
 	quit_pending:          bool, // player.xml changed; copied once Noita has exited and no job runs
 	ew_session:            bool, // an EW connection was seen during this Noita session
 	ew_seen:               time.Time, // run_info_v2.bit mtime last acted on
+	launch_until:          f64, // Play buttons off until this time (rl.GetTime) or until a poll sees the game
 	start_stage:           bool, // stage a live save_state/ no entry holds, once the run copy is done
 	stage_pending:         bool, // run_info_v2.bit changed; staged once no job runs
 	job:                   ^Job,
@@ -170,19 +181,23 @@ refresh_lists :: proc(app: ^App) {
 	root := data_dir(app.settings)
 	app.lists.named = list_entries(named_dir(root))
 	app.lists.recent = list_entries(recent_dir(root))
+	prune_details(app)
 }
 
 form_load :: proc(app: ^App) {
 	s := app.settings
-	field_set(&app.f_data, s.data_dir)
-	field_set(&app.f_root, s.noita_save_root)
-	field_set(&app.f_ew, s.ew_save_state)
-	field_set(&app.f_proxy, s.proxy_exe)
-	field_set(&app.f_install, s.noita_install)
+	load :: proc(app: ^App, f: ^Field, v, what: string) {
+		if !field_set(f, v) {app_log(app, fmt.tprintf("Error: %s is too long for its field (%d bytes, max %d), not shown", what, len(v), len(f.buf)))}
+	}
+	load(app, &app.f_data, s.data_dir, "data folder")
+	load(app, &app.f_root, s.noita_save_root, "save folder")
+	load(app, &app.f_ew, s.ew_save_state, "EW state folder")
+	load(app, &app.f_proxy, s.proxy_exe, "proxy path")
+	load(app, &app.f_install, s.noita_install, "install folder")
 	app.f_scale = s.ui_scale
 	app.f_font = font_resolve(s.font, app.install_dir != "")
-	field_set(&app.f_noita_cmd, s.noita_cmd)
-	field_set(&app.f_ew_cmd, s.ew_cmd)
+	load(app, &app.f_noita_cmd, s.noita_cmd, "Noita command")
+	load(app, &app.f_ew_cmd, s.ew_cmd, "EW command")
 	app.f_noita_mode = noita_launch(s)
 	app.f_ew_mode = ew_launch(s)
 }
@@ -211,7 +226,7 @@ form_apply :: proc(app: ^App) {
 	resolve_paths(app)
 	app.ew_seen = ew_mtime(app)
 	load_game_data(app)
-	steam_cmd_cache.at = 0
+	steam_cmd_invalidate()
 	refresh_lists(app)
 	app_log(app, "Settings saved")
 }
@@ -323,10 +338,10 @@ job_load :: proc(j: ^Job) -> Err {
 job_quit_save :: proc(j: ^Job) -> Err {
 	if j.action.found {
 		j.result = found_on_start(j.root, j.live, j.ew) or_return
-		return nil
+	} else {
+		j.result = backup_to_recent(j.root, j.live, {}, label = "Save & Quit", ew = j.ew, check = true) or_return
 	}
-	j.result = backup_to_recent(j.root, j.live, {}, label = "Save & Quit", ew = j.ew) or_return
-	if j.ew { // the proxy may have written before this entry existed
+	if j.ew || j.action.found { // the proxy may have written before this entry existed
 		if m := attach_pending(j.root) or_return; m != "" {j.result = fmt.aprintf("%s. %s", j.result, m)}
 	}
 	return nil
@@ -335,16 +350,34 @@ job_quit_save :: proc(j: ^Job) -> Err {
 job_stage :: proc(j: ^Job) -> Err {
 	if j.action.found {
 		staged := stage_unknown(j.root, j.live.ew_state) or_return
-		if !staged {
-			j.result = "Start check: no new save_state"
-			return nil
-		}
+		j.result = staged ? "Staged the proxy's save_state" : "Start check: no new save_state"
 	} else {
 		stage_pending(j.root, j.live.ew_state) or_return
+		j.result = "Staged the proxy's save_state"
 	}
-	j.result = "Staged the proxy's save_state"
 	if m := attach_pending(j.root) or_return; m != "" {j.result = fmt.aprintf("%s. %s", j.result, m)}
 	return nil
+}
+
+// The load's swaps rewrote player.xml and save_state/ (mtime included): neither is a Save & Quit
+// or a proxy write, and a Stage flagged meanwhile would attach the loaded world over a newer one.
+rebaseline_after_load :: proc(app: ^App) {
+	app.quit_seen = player_mtime(app)
+	app.quit_pending = false
+	app.ew_seen = ew_mtime(app)
+	app.stage_pending = false
+}
+
+// Record the last loaded save, freeing the previous one. An existing key is kept by the map.
+set_loaded :: proc(st: ^State, l: Loaded) {
+	if old, ok := st.loaded[LOADED_KEY]; ok {
+		delete(old.name, heap)
+		delete(old.hash, heap)
+		st.loaded[LOADED_KEY] = Loaded{strings.clone(l.name, heap), strings.clone(l.hash, heap)}
+		return
+	}
+	if st.loaded == nil {st.loaded = make(map[string]Loaded, heap)}
+	st.loaded[strings.clone(LOADED_KEY, heap)] = Loaded{strings.clone(l.name, heap), strings.clone(l.hash, heap)}
 }
 
 poll_job :: proc(app: ^App) {
@@ -367,15 +400,12 @@ poll_job :: proc(app: ^App) {
 		app_log(app, j.result)
 	}
 	if j.action.type == .Load {
-		// The swap rewrote player.xml; that is not a Save & Quit.
-		app.quit_seen = player_mtime(app)
-		app.quit_pending = false
-		app.ew_seen = ew_mtime(app) // the swap rewrote save_state/; that is not a proxy write
+		rebaseline_after_load(app)
 	}
 	if j.action.type == .Quit_Save && !app.running.noita {set_ew_session(app, false)}
 	changed := false
 	if l, ok := j.new_loaded.?; ok {
-		app.state.loaded[strings.clone(LOADED_KEY, heap)] = Loaded{strings.clone(l.name, heap), strings.clone(l.hash, heap)}
+		set_loaded(&app.state, l)
 		changed = true
 	}
 	if changed {
@@ -391,8 +421,10 @@ poll_game :: proc(app: ^App) {
 	now := rl.GetTime()
 	if now - app.last_poll < POLL_SECS {return}
 	app.last_poll = now
+	steam_cmd_tick(app)
 	prev := app.running
 	app.running = game_status(app.settings.proxy_exe)
+	if app.running.noita || app.running.proxy {app.launch_until = 0}
 	if prev.noita != app.running.noita {
 		app_log(app, app.running.noita ? "Noita started" : "Noita exited")
 		if app.running.noita {set_ew_session(app, false)}
@@ -529,7 +561,7 @@ run_action :: proc(app: ^App, a: Action) {
 			}
 			how = "Started the Entangled Worlds proxy"
 		} else if noita_launch(s) == .Custom {
-			err = launch_custom(s.noita_cmd)
+			err = launch_custom(s.noita_cmd, app.install_dir)
 			how = "Started Noita with the custom command"
 		} else {
 			err = launch_steam()
@@ -538,6 +570,7 @@ run_action :: proc(app: ^App, a: Action) {
 		if e, bad := err.?; bad {
 			app_log(app, fmt.tprintf("Error: launch failed: %s", e))
 		} else {
+			app.launch_until = rl.GetTime() + LAUNCH_COOLDOWN
 			app_log(app, how)
 		}
 		return
@@ -613,6 +646,10 @@ main :: proc() {
 	resolve_paths(app)
 	load_game_data(app)
 	app.running = game_status(app.settings.proxy_exe) // so a running Noita isn't a new session
+	lv0, _ := live(app)
+	if n := startup_recover(data_dir(app.settings), lv0); n > 0 {
+		app_log(app, fmt.tprintf("Recovered or removed %d leftovers of an interrupted swap", n))
+	}
 	refresh_lists(app)
 	form_load(app)
 	app.quit_seen = player_mtime(app)
@@ -649,6 +686,7 @@ main :: proc() {
 		poll_job(app)
 		poll_game(app)
 		poll_details(app)
+		steam_cmd_poll()
 		update_scale(app.settings.ui_scale)
 		if app.assets_dirty {
 			app.assets_dirty = false

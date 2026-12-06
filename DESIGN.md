@@ -32,7 +32,7 @@ The app manages one kind of save, the run. It copies the live state to Recent af
 | --- | --- | --- |
 | Save & Quit (in Noita) | The app copies the live state to Recent | Detected by `player.xml` changing; copied once Noita has exited |
 | Save | Move a Recent entry into Saves under a name you give | Allowed |
-| Load | Back up the live run + progress (+ `save_state/` if present) to Recent, then swap in the entry's run, plus its `save_state/` if it has one; the live `persistent/` stays | Disabled, with the reason: "Close Noita to load", "Close the proxy to load" or "Close Noita and the proxy to load" |
+| Load | Back up the live run + progress (+ `save_state/` if present) to Recent (also when only progress or `save_state/` is left, as after a death), then swap in the entry's run, plus its `save_state/` if it has one; the live `persistent/` stays | Disabled, with the reason: "Close Noita to load", "Close the proxy to load" or "Close Noita and the proxy to load" |
 | Restore progress | Back up the same, then swap in only the entry's `persistent/`; the live run stays | Disabled |
 | Launch | Start Noita, or the Entangled Worlds proxy | Disabled |
 
@@ -72,17 +72,17 @@ Recent gets a copy of the live state (run + progress) in two cases:
 
 A copy is skipped when its content hash equals a stored save or the newest Recent entry (for example, you load run A and quit without playing). Each entry's `meta.json` keeps `run_hash` (run + progress), used for the "already stored" check, besides the full `hash`, which also covers `save_state/`. The hash covers run + progress + `save_state/`, so a progress-only change still produces an entry. A load's own swap is not taken as a Save & Quit.
 
-Recent keeps the last 32 entries (fixed, not a setting) and drops the oldest. Each entry records a timestamp and where it came from. The Save button moves an entry out of Recent into Saves, so it is no longer subject to the limit.
+Recent keeps the last 32 entries (fixed, not a setting) and drops the oldest. Each entry records a timestamp and where it came from. Entries are ordered and pruned by `created_unix` (UTC seconds in `meta.json`), so a clock change or DST fall-back can't mis-order them; old entries without it use their local `created` string, which is also what the list shows. The Save button moves an entry out of Recent into Saves, so it is no longer subject to the limit.
 
 ### Launcher
 
-- **Play:** by default, start Noita through Steam (`steam://rungameid/881100`), which applies the Steam launch options. With "Custom", run `noita_cmd` detached, with no shell: split with POSIX shell rules on Linux and Windows command-line rules (CommandLineToArgvW) on Windows.
+- **Play:** by default, start Noita through Steam (`steam://rungameid/881100`), which applies the Steam launch options. With "Custom", run `noita_cmd` detached, with no shell, in the Noita install folder (the app's own working folder when the install isn't found): split with POSIX shell rules on Linux and Windows command-line rules (CommandLineToArgvW) on Windows. After a launch, Play and Play EW stay disabled (tooltip "Starting...") until a poll sees the game or the proxy, at most 10 s, so a double-click can't start two.
 - **Play EW:** start the proxy executable set in settings. The proxy then launches the game (its Start game button) or the user starts Noita some other way; the mod connects either way. There is no default path, so the button stays disabled until it is set. Play EW's radio sets the proxy's launch command:
   - "Default": no flag; the proxy runs its own Noita command.
   - "Match Steam's command": `--launch-cmd <cmd>`, with the command built from Steam's config (launch options, compat tool, runtime) at click time.
   - "Custom": `--launch-cmd <cmd>` with the field's text.
 
-  `<cmd>` goes as one argument. The proxy splits it with POSIX rules on every OS.
+  `<cmd>` goes as one argument. The proxy splits it with POSIX rules on every OS (the Rust shlex 1.3 crate: only space, tab and newline separate; `#` at the start of a word starts a comment). On Windows, Steam's launch options are a Windows command line, so the built command splits them with Windows rules and re-quotes every argument for the proxy. The built command is refreshed in the background on each poll tick while the header or settings need it (and after Apply); the UI only reads the cached value. When it is longer than the Custom field holds (1024 bytes), switching to Custom doesn't prefill and logs an error.
 - The app tracks whether the game is running by polling for the `noita.exe` process.
 
 ### Entangled Worlds
@@ -121,7 +121,8 @@ All are lz4 + bitcode, opaque except the seed. Only the host writes them. The pr
 - **Noita seed:** the mod calls `SetWorldSeed(tonumber(seed))`, which under LuaJIT is the low 32 bits of the IEEE-754 bit pattern of `double(ew_seed) + 6755399441055744.0` (2^52 + 2^51), read as u32. An EW seed of 0 becomes 1. Verified: 3326899831916414855 gives 3802027940, the run's `world_seed`.
 - **Run seed:** `save00/stats/sessions/<session>_stats.xml` (`world_seed`); the session id is `session_stat_file` in `world_state.xml`. That file is written at Save & Quit (and death), not during the run. Stored entries don't keep `stats/`, so the seed is read when the entry is created and stored in the entry's `meta.json`.
 - **Rule:** seeds are not assumed unique. A staged state attaches to the most recent entry (Recent or Saves) from an EW session whose seed matches. On a new proxy write, existing entries are checked newest first. When a new EW entry is created at Save & Quit and a staged state with a matching seed is waiting, it is attached then (the proxy wrote during the run). A staged state that matches nothing stays staged until replaced: on death the proxy resets to a new seed, so its next write matches nothing and the earlier entry isn't polluted.
-- **Attaching:** write `save_state/` into the entry folder (atomic swap as elsewhere), update `meta.json` and the hash, turn the icon from gray to colored.
+- **Attaching:** hash the staged copy, swap `save_state/` into the entry folder (atomic swap as elsewhere) and write `meta.json` with those hashes right after (the swap is undone if that write fails), turn the icon from gray to colored. The staged copy is then removed (a failure is logged); an entry whose `state_hash` already equals the staged one isn't attached again.
+- **When it runs:** after a proxy write, after each Save & Quit entry, and after the start-up copy and start-up staging (also when the staged state already matches the live one).
 
 #### Load
 
@@ -133,10 +134,10 @@ Load swaps in the run, plus `save_state/` if the entry has one. It is allowed on
 - While the proxy runs, Steam considers Noita running (the proxy uses the Steam API as app 881100), so Steam can't launch Noita.
 - The proxy's default Linux launch hardcodes `SteamLinuxRuntime_sniper`, but current Proton Experimental needs Steam Linux Runtime 4.0 (`SteamLinuxRuntime_4`).
 - Steam stores per-game launch options in `<steam>/userdata/<id>/config/localconfig.vdf`, apps, 881100, `LaunchOptions`.
-- Working command from the test:
+- Working command from the test (`<library>` is the Steam library with `compatdata/881100`, preferably the one holding the Noita install, else the Steam root):
 
 ```
-env STEAM_COMPAT_CLIENT_INSTALL_PATH=<steam> STEAM_COMPAT_DATA_PATH=<steam>/steamapps/compatdata/881100 <launch options before %command%> <steam>/steamapps/common/SteamLinuxRuntime_4/_v2-entry-point --verb=waitforexitandrun -- "<steam>/steamapps/common/Proton - Experimental/proton" waitforexitandrun <noita install>/noita.exe
+env STEAM_COMPAT_CLIENT_INSTALL_PATH=<steam> STEAM_COMPAT_DATA_PATH=<library>/steamapps/compatdata/881100 <launch options before %command%> <steam>/steamapps/common/SteamLinuxRuntime_4/_v2-entry-point --verb=waitforexitandrun -- "<steam>/steamapps/common/Proton - Experimental/proton" waitforexitandrun <noita install>/noita.exe
 ```
 
 ## Platforms and storage
@@ -189,11 +190,11 @@ Notes:
 The app never loses data without a warning. Every write to the live save happens with the game closed and after a backup to Recent.
 
 - **Game running:** loading is disabled (Load and Restore progress show the reason, e.g. "Close Noita to load"). The app detects the game by the `noita.exe` process name, which also covers Proton on Linux.
-- **Consistent copies:** the Save & Quit copy is taken after the game exited, and checks the files Noita resumes from (`player.xml`, `world_state.xml`, `world/.autosave*`, and, for an EW entry, the staged `save_state/`) before and after, retrying up to 3 times a few seconds apart.
+- **Consistent copies:** the Save & Quit copy and the start-up copy are taken after the game exited, and checks the files Noita resumes from (`player.xml`, `world_state.xml`, `world/.autosave*`, and, for an EW entry, the staged `save_state/`) before and after, retrying up to 3 times a few seconds apart. The entry's hash, and the check against stored entries, come from that verified copy.
 - **Proxy running:** any load is also disabled. The proxy writes `save_state/` when the host leaves, and edits `save00/mod_config.xml` (it enables quant.ew) and `save_shared/config.xml`; it only reads `save00/persistent/flags/`. The EW mod inside Noita writes persistent flags through Noita's own `AddFlagPersistent`.
 - **Steam Cloud:** Steam syncs `save00`. After a swap, the next launch may show a sync conflict or pull the cloud copy over the swapped save. The app shows a one-time warning that recommends turning off Steam Cloud for Noita, or choosing the local copy when Steam asks.
 - **Proton uninstall wipe (Linux):** Steam deletes `compatdata/881100`, including all saves, when Noita is uninstalled. This happened on 2026-12-05. Stored saves live outside it, in the app data folder.
-- **Atomic swaps:** a load copies the source to a temporary folder next to `save00`, then renames it into place. A crash mid-copy leaves the old live save intact.
+- **Atomic swaps:** a load copies the source to a temporary folder next to `save00`, then renames it into place (old aside as `<name>.mv-old`, removed once the new one is in). A crash mid-copy leaves the old live save intact. A load swaps `save_state/` first and puts it back if the `save00` swap then fails. On start, and before every swap, a missing target with a `.mv-old` beside it (a crash between the two renames) gets its copy renamed back; afterwards leftover `*.mv-new` and `*.mv-old` of existing targets in `save00`'s and `save_state/`'s parents, the app data folder, Recent, Saves and their entries' `data/` are removed.
 - **Marker files:** the game places `DONT PLACE ANY FILES HERE...` files in `world/` and `persistent/`, and Steam places `steam_autocloud.vdf` in each folder. These are copied like any other file.
 
 ## Language and GUI library

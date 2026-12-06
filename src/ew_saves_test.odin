@@ -325,3 +325,84 @@ start_stages_only_unknown_state :: proc(t: ^testing.T) {
 	st, _ = stage_unknown(f.store, f.live.ew_state)
 	testing.expect(t, !st)
 }
+
+@(test)
+start_with_pending_already_staged_attaches :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("ewstart")
+	defer os.remove_all(f.root)
+	put_state(f.live.ew_state, RUN_INFO_A[:])
+	testing.expect_value(t, stage_pending(f.store, f.live.ew_state), nil)
+	e := quit_save(f, "B", "20261206-100000", NOITA_SEED_A, true)
+	// start check: the live state is already staged, so nothing new is staged, but it still attaches
+	j := Job{action = {type = .Stage, found = true}, root = f.store, live = Live{"", f.live.ew_state}}
+	testing.expect_value(t, job_stage(&j), nil)
+	testing.expect(t, strings_has(j.result, "no new save_state"))
+	testing.expect(t, strings_has(j.result, "Attached"))
+	testing.expect(t, has_state(fresh_entry(f, e)))
+	testing.expect(t, !os.exists(pending_dir(f.store)))
+	// the Save & Quit start copy attaches too
+	f2 := fx("ewstart2")
+	defer os.remove_all(f2.root)
+	put_state(f2.live.ew_state, RUN_INFO_A[:])
+	set_stats(f2, "20261206-100000", NOITA_SEED_A)
+	stage_pending(f2.store, f2.live.ew_state)
+	// pending exists before any entry: found copy creates the entry, then attaches
+	jq := Job{action = {type = .Quit_Save, found = true}, root = f2.store, live = f2.live, ew = true}
+	testing.expect_value(t, job_quit_save(&jq), nil)
+	es := list_entries(recent_dir(f2.store))
+	testing.expect_value(t, len(es), 1)
+	testing.expect(t, has_state(es[0]))
+}
+
+@(test)
+attached_pending_is_not_attached_twice :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("ewtwice")
+	defer os.remove_all(f.root)
+	e := quit_save(f, "B", "20261206-100000", NOITA_SEED_A, true)
+	put_state(f.live.ew_state, RUN_INFO_A[:])
+	stage_pending(f.store, f.live.ew_state)
+	attach_pending(f.store)
+	n := fresh_entry(f, e)
+	testing.expect_value(t, n.meta.state_hash, hash_items(children(join(entry_data(n), SAVE_STATE), "")[:]) or_else "")
+	// the staged copy came back (e.g. its removal failed earlier): the entry already holds it
+	stage_pending(f.store, f.live.ew_state)
+	put(join(entry_data(n), SAVE_STATE, "world_chunks.bit"), "edited after attach")
+	msg, err := attach_pending(f.store)
+	testing.expect_value(t, err, nil)
+	testing.expect(t, strings_has(msg, "already attached"))
+	testing.expect_value(t, read(join(entry_data(n), SAVE_STATE, "world_chunks.bit")), "edited after attach")
+	testing.expect(t, !os.exists(pending_dir(f.store)))
+}
+
+@(test)
+attach_writes_meta_matching_staged_copy :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	f := fx("ewmeta2")
+	defer os.remove_all(f.root)
+	e := quit_save(f, "B", "20261206-100000", NOITA_SEED_A, true)
+	put_state(f.live.ew_state, RUN_INFO_A[:])
+	stage_pending(f.store, f.live.ew_state)
+	p, _ := read_pending(f.store)
+	testing.expect_value(t, attach_state(f.store, e), nil)
+	n := fresh_entry(f, e)
+	testing.expect_value(t, n.meta.state_hash, p.state_hash)
+	h, rh, _ := data_hashes(entry_data(n))
+	testing.expect_value(t, n.meta.hash, h)
+	testing.expect_value(t, n.meta.run_hash, rh)
+	// a failing meta write leaves the old save_state/ in place
+	os.remove_all(join(f.live.ew_state))
+	put_state(f.live.ew_state, RUN_INFO_A[:], "w9")
+	stage_pending(f.store, f.live.ew_state)
+	os.remove(join(n.path, META))
+	os.make_directory_all(join(n.path, META, "blocker")) // META is now a dir: the rename onto it fails
+	testing.expect(t, attach_state(f.store, n) != nil)
+	testing.expect_value(t, read(join(entry_data(n), SAVE_STATE, "world_chunks.bit")), "w")
+}

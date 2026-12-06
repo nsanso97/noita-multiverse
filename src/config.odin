@@ -137,16 +137,18 @@ detect_save_root :: proc() -> string {
 }
 
 // Steam root plus the libraries in each root's libraryfolders.vdf, deduplicated.
-steam_libraries :: proc(allocator := context.allocator) -> [dynamic]string {
+steam_libraries :: proc(allocator := context.allocator, roots: []string = nil) -> [dynamic]string {
 	context.allocator = allocator
 	libs: [dynamic]string
 	push :: proc(libs: ^[dynamic]string, p: string) {
 		c, e := os.get_absolute_path(p, context.allocator)
-		if e != nil {c = p}
-		for l in libs {if l == c {return}}
+		if e != nil {c = strings.clone(p)} // p may be temp memory (unplugged drive: no absolute path)
+		for l in libs {
+			if l == c {delete(c); return}
+		}
 		append(libs, c)
 	}
-	for root in steam_roots(libs = true) {
+	for root in (roots != nil ? roots : steam_roots(libs = true)) {
 		if !os.exists(root) {continue}
 		push(&libs, root)
 		data, e := os.read_entire_file(join(root, "steamapps/libraryfolders.vdf"), context.temp_allocator)

@@ -92,12 +92,16 @@ mod_lookup :: proc(name, id: string, user: rawptr) -> Mod_Info {
 	key := strings.concatenate({name, "|", id}, context.temp_allocator)
 	sync.guard(&mods_mu)
 	if m, ok := mods_cache[key]; ok {return m}
-	context.allocator = heap // the map's storage outlives read_mods' scratch arena
+	// Work in the caller's scratch (temp); only what the session cache keeps goes to the heap.
+	context.allocator = context.temp_allocator
 	if !mods_libs_set {
-		l := steam_libraries(heap)
-		mods_libs, mods_libs_set = l[:], true
+		l := steam_libraries(context.temp_allocator)
+		libs := make([]string, len(l), heap)
+		for p, i in l {libs[i] = strings.clone(p, heap)}
+		mods_libs, mods_libs_set = libs, true
 	}
 	m := resolve_mod(name, id, env.install, mods_libs, heap)
+	if mods_cache == nil {mods_cache = make(map[string]Mod_Info, heap)}
 	mods_cache[strings.clone(key, heap)] = m
 	return m
 }

@@ -268,9 +268,37 @@ steam_quote :: proc(s: string) -> string {
 	return strings.to_string(b)
 }
 
-// Proton dir from compatdata/881100/config_info (line 2 is <proton>/files/share/fonts/).
-steam_proton_dir :: proc(steam: string) -> (dir: string, err: Err) {
-	p := join(steam, "steamapps", "compatdata", NOITA_APP_ID, "config_info")
+// Noita's compatdata/881100: Steam keeps it in the library that holds the game. Prefers the library
+// with steamapps/common/Noita, then any with the folder, else the Steam root's.
+steam_compat_dir :: proc(steam: string, libs: []string) -> string {
+	first := ""
+	for lib in libs {
+		d := join(lib, "steamapps", "compatdata", NOITA_APP_ID)
+		if !os.exists(d) {continue}
+		if os.exists(join(lib, "steamapps", "common", "Noita")) {return d}
+		if first == "" {first = d}
+	}
+	return first != "" ? first : join(steam, "steamapps", "compatdata", NOITA_APP_ID)
+}
+
+// Windows: Steam treats launch options as a Windows command line, the proxy shlex-splits ours.
+// Split both sides with Windows rules and re-quote every argument for shlex.
+steam_win_command :: proc(opts, exe: string) -> (cmd: string, err: Err) {
+	prefix, suffix := steam_split_options(opts)
+	pa, ok1 := winargs_split(prefix, context.temp_allocator)
+	sa, ok2 := winargs_split(strings.concatenate({"x ", suffix}, context.temp_allocator), context.temp_allocator) // "x": stands for argv[0]
+	if !ok1 || !ok2 {return "", "Steam launch options have an unterminated quote"}
+	if len(sa) > 0 {ordered_remove(&sa, 0)}
+	parts := make([dynamic]string, context.temp_allocator)
+	for a in pa {append(&parts, steam_quote(a))}
+	append(&parts, steam_quote(exe))
+	for a in sa {append(&parts, steam_quote(a))}
+	return strings.join(parts[:], " "), nil
+}
+
+// Proton dir from <compat>/config_info (line 2 is <proton>/files/share/fonts/).
+steam_proton_dir :: proc(compat: string) -> (dir: string, err: Err) {
+	p := join(compat, "config_info")
 	missing :: "Noita's Proton not recorded yet: run Noita once from Steam"
 	data, e := os.read_entire_file(p, context.temp_allocator)
 	if e != nil {return "", missing}
@@ -315,22 +343,18 @@ steam_noita_command_in :: proc(steam_root, noita_install: string, libs: []string
 	user := steam_user_id(steam_root) or_return
 	opts := steam_launch_options(steam_root, user)
 	when ODIN_OS == .Windows {
-		exe := steam_quote(join(noita_install, "noita.exe"))
-		if strings.contains(opts, "%command%") {
-			s, _ := strings.replace_all(opts, "%command%", exe)
-			return s, nil
-		}
-		return opts == "" ? exe : strings.join({exe, opts}, " "), nil
+		return steam_win_command(opts, join(noita_install, "noita.exe"))
 	} else {
 		prefix, suffix := steam_split_options(opts)
-		proton := steam_proton_dir(steam_root) or_return
+		compat := steam_compat_dir(steam_root, libs)
+		proton := steam_proton_dir(compat) or_return
 		entry := steam_runtime_entry(proton, libs) or_return
 		b: strings.Builder
 		strings.builder_init(&b)
 		strings.write_string(&b, "env STEAM_COMPAT_CLIENT_INSTALL_PATH=")
 		strings.write_string(&b, steam_quote(steam_root))
 		strings.write_string(&b, " STEAM_COMPAT_DATA_PATH=")
-		strings.write_string(&b, steam_quote(join(steam_root, "steamapps", "compatdata", NOITA_APP_ID)))
+		strings.write_string(&b, steam_quote(compat))
 		if prefix != "" {
 			strings.write_string(&b, " ")
 			strings.write_string(&b, prefix)

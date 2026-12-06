@@ -117,7 +117,7 @@ winargs_cases :: proc(t: ^testing.T) {
 		{`C:\Games\noita.exe -x  "a b"`, {`C:\Games\noita.exe`, "-x", "a b"}, true},
 		{`"C:\Program Files\n.exe" y`, {`C:\Program Files\n.exe`, "y"}, true},
 		{`a\\b a\"b "a\\" c`, {`a\\b`, `a"b`, `a\`, "c"}, true},
-		{`"a\\\"b"`, {`a\"b`}, true},
+		{`x "a\\\"b"`, {"x", `a\"b`}, true},
 		{`"" x`, {"", "x"}, true},
 		{`"abc`, nil, false},
 	}
@@ -163,5 +163,101 @@ default_ew_state_resolves_symlinked_proxy :: proc(t: ^testing.T) {
 		testing.expect_value(t, os.symlink(join(base, "real", "noita_proxy"), join(base, "bin", "noita_proxy")), nil)
 		real, _ := os.get_absolute_path(join(base, "real"), context.allocator)
 		testing.expect_value(t, default_ew_state(join(base, "bin", "noita_proxy")), join(real, "save_state"))
+	}
+}
+
+// Cases of the Rust shlex 1.3.0 crate's own test_split (the proxy's parser), then its edge rules.
+@(test)
+shlex_matches_rust_crate :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Case :: struct {
+		in_:  string,
+		want: []string,
+		ok:   bool,
+	}
+	cases := []Case {
+		{"foo$baz", {"foo$baz"}, true},
+		{"foo baz", {"foo", "baz"}, true},
+		{"foo\"bar\"baz", {"foobarbaz"}, true},
+		{"foo \"bar\"baz", {"foo", "barbaz"}, true},
+		{"   foo \nbar", {"foo", "bar"}, true},
+		{"foo\\\nbar", {"foobar"}, true},
+		{"\"foo\\\nbar\"", {"foobar"}, true},
+		{"'baz\\$b'", {"baz\\$b"}, true},
+		{"'baz\\\''", nil, false},
+		{"\\", nil, false},
+		{"\"\\", nil, false},
+		{"'\\", nil, false},
+		{"\"", nil, false},
+		{"'", nil, false},
+		{"foo #bar\nbaz", {"foo", "baz"}, true},
+		{"foo #bar", {"foo"}, true},
+		{"foo#bar", {"foo#bar"}, true},
+		{"foo\"#bar", nil, false},
+		{"'\\n'", {"\\n"}, true},
+		{"'\\\\n'", {"\\\\n"}, true},
+		// beyond the crate's list: \r is not a separator, a comment can open the string,
+		// backslash-newline alone is an (empty) word, `#` inside quotes is text
+		{"a\rb", {"a\rb"}, true},
+		{"a \r b", {"a", "\r", "b"}, true},
+		{"#c\nx", {"x"}, true},
+		{"#only", {}, true},
+		{"a \\\n b", {"a", "", "b"}, true},
+		{"\"#a\" '#b'", {"#a", "#b"}, true},
+	}
+	for c in cases {
+		got, ok := shlex_split(c.in_)
+		testing.expectf(t, ok == c.ok, "%q: ok %v", c.in_, ok)
+		if !c.ok {continue}
+		testing.expectf(t, len(got) == len(c.want), "%q: %v", c.in_, got)
+		if len(got) != len(c.want) {continue}
+		for w, i in c.want {testing.expectf(t, got[i] == w, "%q arg %d: %q want %q", c.in_, i, got[i], w)}
+	}
+	// steam_quote output (only \ and " escaped) always round-trips, also with # and newlines
+	for s in ([]string{"#x", "a\nb", "a\rb", `\`, `"`, "$x `y`", "é"}) {
+		got, ok := shlex_split(steam_quote(s))
+		testing.expectf(t, ok && len(got) == 1 && got[0] == s, "%q -> %v", s, got)
+	}
+}
+
+@(test)
+winargs_matches_command_line_to_argv :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	Case :: struct {
+		in_:  string,
+		want: []string,
+		ok:   bool,
+	}
+	cases := []Case {
+		// argv[0]: quotes end at the next quote, backslashes are literal
+		{`"C:\dir\" a`, {`C:\dir\`, "a"}, true},
+		{`"a\"b" c`, nil, false}, // argv[0] is a\, then b" c leaves an open quote
+		{`C:\Tools\wrap.exe a\"b`, {`C:\Tools\wrap.exe`, `a"b`}, true},
+		{`prog"x y z`, {`prog"x`, "y", "z"}, true}, // unquoted argv[0] ends at the blank
+		// newlines do not separate, tabs do
+		{"p a\nb\rc\td", {"p", "a\nb\rc", "d"}, true},
+		{"p \"a\nb\"", {"p", "a\nb"}, true},
+		// "" inside quotes is a literal quote
+		{`p "a ""b"" c"`, {"p", `a "b" c`}, true},
+		{`p "a""b"`, {"p", `a"b`}, true},
+		{`p ""`, {"p", ""}, true},
+		{`p """"`, {"p", `"`}, true},
+		// backslash runs before quotes
+		{`p a\\"b c"`, {"p", `a\b c`}, true},
+		{`p a\\\"b`, {"p", `a\"b`}, true},
+		{`p "a\\"`, {"p", `a\`}, true},
+		{`p a\\b`, {"p", `a\\b`}, true},
+		{`  p  q  `, {"p", "q"}, true},
+		{`p "open`, nil, false},
+		{`"open`, nil, false},
+		{"", {}, true},
+	}
+	for c in cases {
+		got, ok := winargs_split(c.in_)
+		testing.expectf(t, ok == c.ok, "%q: ok %v", c.in_, ok)
+		if !c.ok {continue}
+		testing.expectf(t, len(got) == len(c.want), "%q: %v", c.in_, got)
+		if len(got) != len(c.want) {continue}
+		for w, i in c.want {testing.expectf(t, got[i] == w, "%q arg %d: %q want %q", c.in_, i, got[i], w)}
 	}
 }
