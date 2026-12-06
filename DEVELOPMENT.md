@@ -74,6 +74,10 @@ Use a sandbox save root: copy the real one into `.tmp/fake-root/` and set `noita
 - The modding reference is `<Noita install>/tools_modding/lua_api_documentation.txt`. It has no way to trigger a save; `AutosaveDisable()` is the only autosave call.
 - Simulating a crash: SIGKILL the real `noita.exe` by PID while a run is open, then start Noita and choose Restore. Useful to compare Noita's own recovery with the app's copies.
 
+## Release
+
+Tag the commit `vX.Y.Z` (or `vX.Y.Z-rc.1`), push the commit and the tag, then run `./release.sh --dry-run` and, if it looks right, `./release.sh`. It checks the tree and tag, runs tests, builds Linux and Windows, packages into `build/release/` and publishes with `gh release create` (needs `gh auth login`). Notes come from the annotated tag message, else the commit subjects since the previous tag.
+
 ## Status
 
 Tested end to end on Linux with real Noita under Proton and gamescope (see "Verified with Noita" in `DESIGN.md`). Not yet tested: progress swap under an unrelated run, Entangled Worlds with the real proxy, the Windows build on Windows.

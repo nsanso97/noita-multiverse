@@ -20,7 +20,7 @@ git submodule update --init
 ./build.sh linux | windows | release | test
 ```
 
-See `DEVELOPMENT.md` for the build, test harness and code map, and `DESIGN.md` for the behaviour.
+See `DEVELOPMENT.md` for the build, test harness and code map, and `DESIGN.md` for the behaviour. Releases: see "Release" in `DEVELOPMENT.md`.
 
 ## Data
 
