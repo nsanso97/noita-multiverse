@@ -5,7 +5,7 @@ import "core:math"
 import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
-import clay "../vendor/clay-odin"
+import clay "clay:."
 import rl "vendor:raylib"
 
 // raylib window calls (SetWindowSize, SetWindowMinSize) are physical px on X11 and Windows: `win_px`. GetScreenWidth is render / os_scale.

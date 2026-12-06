@@ -6,7 +6,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
-import clay "../vendor/clay-odin"
+import clay "clay:."
 import rl "vendor:raylib"
 
 // Test harness, compiled in only with -define:HARNESS=true. See harness.sh.
@@ -385,6 +385,10 @@ exec :: proc(app: ^App, line: string) -> bool {
 				step({kind = .Raw_Key, raw = name == "up" ? .UP : .DOWN})
 			case "enter":
 				step({kind = .Raw_Key, raw = .ENTER})
+			case "tab":
+				step({kind = .Raw_Key, raw = .TAB})
+			case "pageup", "pagedown":
+				step({kind = .Raw_Key, raw = name == "pageup" ? .PAGE_UP : .PAGE_DOWN})
 			case:
 				k, ok := key_by_name(name)
 				if !ok {

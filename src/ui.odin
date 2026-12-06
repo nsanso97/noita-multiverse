@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import fp "filepicker"
 import rl "vendor:raylib"
 
 // Layout is in pixel units (see render.odin): 1 unit = one pixel of Noita's UI art.
@@ -224,7 +225,7 @@ build_rows :: proc(app: ^App, kind: Kind) -> []Row {
 
 ui :: proc(app: ^App) -> (act: Action) {
 	busy := app.job != nil
-	ui_modal = app.confirm != nil || app.more_open
+	ui_modal = app.confirm != nil || app.more_open || fp.is_open(&picker)
 	more.valid = false
 	typing := gui.focus != 0
 	if ui_modal && gui.focus != eid("confirm.name").id {gui.focus = 0}
@@ -561,20 +562,31 @@ settings_tab :: proc(app: ^App) {
 			name :: proc(s: string) {
 				if box(ID_ANON, {w = sz_fixed(LW), h = sz_fixed(BTN_H), pad = {SP2, 0, 0, 0}, ay = .Center}) {label(s, COL_TEXT)}
 			}
-			row :: proc(id, s: string, f: ^Field, auto: string, fw: i32) {
+			// `hint` replaces the "auto: ..." placeholder; `browse` adds a Browse button (returns its click).
+			row :: proc(id, s: string, f: ^Field, auto: string, fw: i32, hint := "", browse := false) -> (clicked: bool) {
 				if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
 					name(s)
-					if box(ID_ANON, {w = sz_fixed(fw), h = sz_fixed(BTN_H)}) {
-						text_field(id, f, auto == "" ? "auto: none" : fmt.tprintf("auto: %s", auto))
+					bw := browse ? btn_w("Browse") : 0
+					if box(ID_ANON, {w = sz_fixed(fw - (browse ? bw + SP1 : 0)), h = sz_fixed(BTN_H)}) {
+						h := hint != "" ? hint : auto == "" ? "auto: none" : fmt.tprintf("auto: %s", auto)
+						text_field(id, f, h)
 					}
+					if browse {clicked = button_el(fmt.tprintf("%s.browse", id), "Browse", bw)}
 				}
+				return
 			}
-			row("set.data", "App data", &app.f_data, default_app_dir(), fw)
-			row("set.root", "Saves", &app.f_root, detect_save_root_cached(), fw)
-			row("set.install", "Noita", &app.f_install, app.install_dir, fw)
+			// Folder row; Browse starts at the typed path, else the auto value.
+			dir_row :: proc(id, s: string, f: ^Field, auto: string, fw: i32, title: string) {
+				if row(id, s, f, auto, fw, browse = true) {picker_open(f, {mode = .Open_Dir, title = title, start = field_str(f) != "" ? field_str(f) : auto})}
+			}
+			dir_row("set.data", "App data", &app.f_data, default_app_dir(), fw, "App data folder")
+			dir_row("set.root", "Saves", &app.f_root, detect_save_root_cached(), fw, "Noita save folder (Nolla_Games_Noita)")
+			dir_row("set.install", "Noita", &app.f_install, app.install_dir, fw, "Noita install folder")
 			spacer(1, SP2)
-			row("set.ew", "EW states", &app.f_ew, default_ew_state(), fw)
-			row("set.proxy", "EW proxy", &app.f_proxy, "", fw)
+			dir_row("set.ew", "EW states", &app.f_ew, default_ew_state(), fw, "Entangled Worlds save_state folder")
+			if row("set.proxy", "EW proxy", &app.f_proxy, "", fw, hint = "not set", browse = true) {
+				picker_open(&app.f_proxy, {title = "Entangled Worlds proxy", patterns = {PROXY_GLOB}})
+			}
 			spacer(1, SP2)
 			if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
 				name("UI scale")

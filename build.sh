@@ -6,6 +6,8 @@ mkdir -p build
 
 ODIN_ROOT=$(odin root)
 XWIN=${XWIN:-$HOME/.xwin}
+# Clay's Odin binding as a collection: `import clay "clay:."` (src/filepicker too).
+COLL=-collection:clay=vendor/clay-odin
 
 # Clay's C is built once; rebuilt only when clay.h or clay_impl.c change.
 build_clay() {
@@ -28,23 +30,24 @@ build_clay_win() {
 case "${1:-linux}" in
 linux)
 	build_clay
-	odin build src -out:build/noita-multiverse -debug
+	odin build src $COLL -out:build/noita-multiverse -debug
 	;;
 release)
 	build_clay
-	odin build src -out:build/noita-multiverse -o:speed
+	odin build src $COLL -out:build/noita-multiverse -o:speed
 	;;
 harness)
 	build_clay
-	odin build src -out:build/noita-multiverse-harness -debug -define:HARNESS=true
+	odin build src $COLL -out:build/noita-multiverse-harness -debug -define:HARNESS=true
 	;;
 test)
 	build_clay
-	odin test src -out:build/tests
+	odin test src $COLL -out:build/tests
+	odin test src/filepicker $COLL -out:build/tests-filepicker
 	;;
 run)
 	build_clay
-	odin build src -out:build/noita-multiverse -debug
+	odin build src $COLL -out:build/noita-multiverse -debug
 	./build/noita-multiverse
 	;;
 windows)
@@ -52,7 +55,7 @@ windows)
 	command -v lld-link >/dev/null || { echo "lld-link missing: sudo dnf install lld"; exit 1; }
 	[ -d "$XWIN/crt" ] || { echo "MSVC libs missing: xwin --accept-license splat --output $XWIN"; exit 1; }
 	build_clay_win
-	odin build src -target:windows_amd64 -build-mode:obj -o:speed -out:build/win/noita-multiverse.obj
+	odin build src $COLL -target:windows_amd64 -build-mode:obj -o:speed -out:build/win/noita-multiverse.obj
 	lld-link -nologo -out:build/noita-multiverse.exe \
 		-subsystem:windows -entry:mainCRTStartup \
 		build/win/*.obj \

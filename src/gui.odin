@@ -3,7 +3,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:math"
-import clay "../vendor/clay-odin"
+import clay "clay:."
 import rl "vendor:raylib"
 
 // Clay layout core. Layout is in units (1 unit = S physical px); only this file, paint.odin and

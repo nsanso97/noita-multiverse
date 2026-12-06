@@ -1,7 +1,7 @@
 package main
 
 import "core:math"
-import clay "../vendor/clay-odin"
+import clay "clay:."
 import rl "vendor:raylib"
 
 // Custom elements carry `rawptr(index + 1)` into a per-frame table; the renderer draws them with

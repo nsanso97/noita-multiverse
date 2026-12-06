@@ -73,3 +73,6 @@ spawn_detached :: proc(cmd: []string, dir: string) -> Err {
 	return nil
 }
 
+
+// File name filter for picking the proxy (noita_proxy.exe, noita_proxy.x86_64).
+PROXY_GLOB :: "noita_proxy*"

@@ -565,6 +565,7 @@ main :: proc() {
 		act := ui(app)
 		confirmed := confirm_dialog(app)
 		if a := more_popup(app); a.type != .None {act = a}
+		picker_ui()
 		tooltip()
 		ui_render(gui_end())
 		when HARNESS {harness_after_render()}
