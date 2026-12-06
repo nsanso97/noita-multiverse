@@ -15,8 +15,8 @@ Wak :: struct {
 
 // Index memory (and map) comes from `allocator`; reads are thread-safe (positional).
 wak_open :: proc(path: string, allocator := context.allocator) -> (w: Wak, ok: bool) {
-	f, e := os.open(path)
-	if e != nil {return}
+	f, err := os.open(path)
+	if err != nil {return}
 	defer if !ok {os.close(f)}
 	hdr: [16]u8
 	if n, e := os.read_at(f, hdr[:], 0); e != nil || n != 16 {return}

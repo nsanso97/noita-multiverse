@@ -149,7 +149,7 @@ Run_Group :: struct {
 	entries: [dynamic]Entry,
 }
 
-// Set once at startup; stays UTC when the zone can't be read.
+// Set once at startup; stays 0 (UTC) when the zone can't be read.
 local_offset: time.Duration
 
 now_str :: proc(stamp := false) -> string {

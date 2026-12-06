@@ -13,10 +13,8 @@ SP2 :: 4 // inside controls, icon to text
 SP3 :: 6 // window margin, gaps between panels
 SP4 :: 8 // inside panels, between detail blocks
 SP5 :: 12 // dialog padding, between dialog groups
-MIN_W :: 380
-MIN_H :: 280
-DEF_W :: 660
-DEF_H :: 460
+DETAIL_MIN_W :: 150
+LIST_MIN_W :: 170
 M :: SP3
 G :: SP3
 PAD :: SP4
@@ -280,6 +278,27 @@ ui :: proc(app: ^App) -> (act: Action) {
 		log_strip(app)
 	}
 	if ui_modal {act = {}}
+	return
+}
+
+// Smallest window (units) that fits every screen with the active font: header, tabs, list plus
+// detail, settings rows and the confirm dialog, from the same constants and text metrics as the layout.
+min_ui_size :: proc() -> (w, h: i32) {
+	pill :: proc(s: string) -> i32 {return 5 + 6 + tw(s) + SP5}
+	hdr := 2 * PAD + 2 * SP1 + pill("Noita") + pill("Proxy") + btn_w("Play") + SP2 + btn_w("Play EW") + G + tw("Autosaving...") + G + btn_w("Latest")
+	tabs: i32 = 120 + SP2 // filter
+	for t in Tab {tabs += tw(TAB_LABELS[t]) + 2 * SP4 + 2 + SP2}
+	detail := 2 * PAD + btn_w("Load") + 4 * (BTN_H + SP2) + SP2
+	detail = max(detail, DETAIL_MIN_W)
+	panes := LIST_MIN_W + G + detail
+	LW :: 90
+	settings := 2 * PAD + SB_W + SP2 + LW + SP1 + max(110, 70 + SP1 + SP3 + tw("0 = auto (0.00)"))
+	w = 2 * M + max(hdr, tabs, panes, settings, 200)
+	// dialog: title, 3 warning rows, name field or check, buttons
+	dlg := 2 * DLG_PAD + TXT_H + SP3 + 3 * (max(LINE_H, 18) + SP2) + SP2 + BTN_H + SP3 + SP3 + BTN_H
+	// main column: header, tabs, panes (name row plus five rows), log strip
+	main := HDR_H + BTN_H + (PAD * 2 + BTN_H + SP4 + 5 * ROW_H) + BTN_H + 3 * G
+	h = 2 * M + max(dlg, main)
 	return
 }
 
@@ -606,7 +625,7 @@ settings_tab :: proc(app: ^App) {
 			if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
 				name("UI scale")
 				number_field("set.scale", &app.f_scale, 70, 0.05, &ui_scale_edit)
-				if box(ID_ANON, {h = sz_fixed(BTN_H), pad = {SP3, 0, 0, 0}, ay = .Center}) {label(fmt.tprintf("0 = auto (%.2f)", os_scale), COL_DIM)}
+				if box(ID_ANON, {h = sz_fixed(BTN_H), pad = {SP3, 0, 0, 0}, ay = .Center}) {label(fmt.tprintf("0 = auto (%v)", resolve_scale(0, os_scale)), COL_DIM)}
 			}
 			if box(ID_ANON, {h = sz_fixed(BTN_H), gap = SP1}) {
 				name("Font")

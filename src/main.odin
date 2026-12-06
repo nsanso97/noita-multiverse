@@ -564,10 +564,13 @@ main :: proc() {
 
 	rl.SetTraceLogLevel(.WARNING)
 	rl.SetConfigFlags({.WINDOW_RESIZABLE, .WINDOW_HIDDEN, .WINDOW_HIGHDPI})
-	rl.InitWindow(DEF_W * 2, DEF_H * 2, "Noita Multiverse")
+	rl.InitWindow(800, 600, "Noita Multiverse") // placeholder, apply_min_size(true) sets the real size
 	defer rl.CloseWindow()
 	update_scale(app.settings.ui_scale)
-	if !clay_init(f32(DEF_W), f32(DEF_H)) {fmt.eprintln("clay init failed")}
+	app.assets_dirty = false
+	assets_load(app.gd, app.install_dir, app.settings.font)
+	apply_min_size(true)
+	if !clay_init(f32(rl.GetScreenWidth()) / k, f32(rl.GetScreenHeight()) / k) {fmt.eprintln("clay init failed")}
 	rl.ClearWindowState({.WINDOW_HIDDEN})
 	rl.SetExitKey(.KEY_NULL)
 	rl.SetTargetFPS(30)
@@ -590,6 +593,7 @@ main :: proc() {
 		} else if fonts_stale {
 			load_fonts(font_install, font_key)
 		}
+		apply_min_size(false)
 		when HARNESS {if harness_frame(app) {break}}
 
 		ui_input()

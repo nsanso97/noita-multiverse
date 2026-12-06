@@ -14,7 +14,7 @@ Settings :: struct {
 	noita_install:   string, // "" = auto
 	autosave:        bool, // copy after each of Noita's autosaves and on exit
 	cloud_warned:    bool,
-	ui_scale:        f32, // 0 = OS scale
+	ui_scale:        f32, // 0 = auto (display scale)
 	font:            string, // Font_Id key; "" = Noita's, else the embedded default
 }
 

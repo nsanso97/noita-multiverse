@@ -330,7 +330,7 @@ draw_run_details :: proc(app: ^App, e: ^Entry, w: i32) {
 						wr := eid(fmt.tprintf("wand.%d", wi))
 						if box(ID_ANON, {w = sz_fixed(off - SP2), h = sz_fixed(SLOT)}) { // the gap adds SP2
 							if box(wr, {w = sz_fixed(WAND_W), h = sz_fixed(SLOT), ay = .Center}) {
-								if !sprite_el(wd.icon) {bmp_el(.Dots, COL_DIM, WAND_W, SLOT)}
+								if !sprite_el(wd.icon) {bmp_el(.Unknown, COL_DIM, WAND_W, SLOT)}
 							}
 						}
 						hover_any = hover_el(wr)

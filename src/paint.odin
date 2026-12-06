@@ -67,7 +67,7 @@ paint_draw :: proc(ref: rawptr, r: Rect) {
 		draw_shape(p.gold ? .Slot_Gold : .Slot, r, COL_WHITE)
 		if p.bg >= 0 {sprite_at(p.bg, r.x - 1, r.y - 1)}
 		icon :: proc(p: Paint, r: Rect, c: Color) {
-			if p.sprite >= 0 {sprite_at(p.sprite, r.x + 1, r.y + 1)} else {draw_bmp(.Dots, r, c)}
+			if p.sprite >= 0 {sprite_at(p.sprite, r.x + 1, r.y + 1)} else {draw_bmp(.Unknown, r, c)}
 		}
 		icon(p, r, COL_DIM)
 		if p.hot {
@@ -75,7 +75,7 @@ paint_draw :: proc(ref: rawptr, r: Rect) {
 			icon(p, r, COL_TEXT)
 		}
 	case .Perk:
-		if p.sprite >= 0 {sprite_at(p.sprite, r.x, r.y)} else {draw_bmp(.Dots, r, COL_DIM)}
+		if p.sprite >= 0 {sprite_at(p.sprite, r.x, r.y)} else {draw_bmp(.Unknown, r, COL_DIM)}
 		if p.text != "" {
 			x := r.x + 16 - text_w(.Num, p.text)
 			y := noita_fonts ? r.y + 10 : r.y + 17 - LINE_H

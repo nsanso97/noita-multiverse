@@ -1,5 +1,6 @@
 package main
 
+import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:strings"
@@ -7,7 +8,7 @@ import "core:unicode/utf8"
 import clay "../vendor/clay-odin"
 import rl "vendor:raylib"
 
-// The UI lives on a pixel grid: 1 unit = 1 pixel of Noita's UI art = S physical px (an integer).
+// raylib window calls (SetWindowSize, SetWindowMinSize) are physical px on X11 and Windows: `win_px`. GetScreenWidth is render / os_scale.
 // raylib (WINDOW_HIGHDPI) maps its own units to physical px by os_scale, so 1 unit = k raylib units.
 
 Face :: enum {
@@ -70,19 +71,59 @@ fonts_stale: bool // sans fonts are rasterized per S
 // Integer physical px per unit: the scale setting (or the OS scale) times 2, rounded.
 scale_factor :: proc(s: f32) -> i32 {return max(i32(math.round(s * 2)), 1)}
 
-update_scale :: proc(override: f32) {
+// The scale in use: the setting, or 0 = auto: the display's detected scale.
+resolve_scale :: proc(setting, detected: f32) -> f32 {
+	return clamp(setting > 0 ? setting : detected, 0.5, 4)
+}
+
+update_scale :: proc(setting: f32) {
 	o := rl.GetWindowScaleDPI().x
-	s := clamp(override > 0 ? override : o, 0.5, 4)
+	s := resolve_scale(setting, o)
 	ns := scale_factor(s)
 	if o == os_scale && ns == S && ui_scale == s {return}
-	old_k := k
+	old_s := S
 	if ns != S {fonts_stale = true}
 	os_scale, ui_scale, S = o, s, ns
 	k = f32(S) / o
-	rl.SetWindowMinSize(i32(f32(MIN_W) * k), i32(f32(MIN_H) * k))
-	if r := k / old_k; abs(r - 1) > 0.01 && !rl.IsWindowMaximized() && !rl.IsWindowFullscreen() {
-		rl.SetWindowSize(i32(f32(rl.GetScreenWidth()) * r), i32(f32(rl.GetScreenHeight()) * r))
+	if ns != old_s && !rl.IsWindowMaximized() && !rl.IsWindowFullscreen() {
+		rl.SetWindowSize(i32(f32(rl.GetRenderWidth()) * f32(ns) / f32(old_s)), i32(f32(rl.GetRenderHeight()) * f32(ns) / f32(old_s)))
 	}
+}
+
+// raylib's window calls (SetWindowSize, SetWindowMinSize, monitor size) go straight to GLFW, which on X11 and
+// Windows counts physical px (GetScreenWidth is render / os_scale, a different unit), so units * S.
+win_px :: proc(units: i32) -> i32 {return units * S}
+
+min_applied: [3]i32 // units w, h and k*1000 last applied
+
+// Set the window minimum from the layout; grow the window if it is smaller. First call also picks the first-launch size: 1.5x the minimum.
+apply_min_size :: proc(first: bool) {
+	w, h := min_ui_size()
+	key := [3]i32{w, h, i32(k * 1000)}
+	if !first && key == min_applied {return}
+	min_applied = key
+	rl.SetWindowMinSize(win_px(w), win_px(h))
+	sw, sh := rl.GetRenderWidth(), rl.GetRenderHeight()
+	nw, nh := max(sw, win_px(w)), max(sh, win_px(h))
+	if first {
+		nw, nh = win_px(w) * 3 / 2, win_px(h) * 3 / 2
+		m := rl.GetCurrentMonitor()
+		mw, mh := rl.GetMonitorWidth(m), rl.GetMonitorHeight(m)
+		if mw > 0 && mh > 0 {
+			nw, nh = min(nw, mw * 9 / 10), min(nh, mh * 9 / 10)
+			nw, nh = max(nw, win_px(w)), max(nh, win_px(h)) // the minimum wins over a tiny monitor
+		}
+	}
+	debug_scale(w, h)
+	if (first ? nw != sw || nh != sh : nw > sw || nh > sh) && !rl.IsWindowMaximized() && !rl.IsWindowFullscreen() {rl.SetWindowSize(nw, nh)}
+}
+
+debug_scale :: proc(w, h: i32) {
+	if os.get_env("NMV_DEBUG_SCALE", context.temp_allocator) == "" {return}
+	m := rl.GetCurrentMonitor()
+	fmt.eprintfln("scale: os %.3f S %d k %.3f screen %dx%d render %dx%d monitor %dx%d min %dx%d units = %dx%d px",
+		os_scale, S, k, rl.GetScreenWidth(), rl.GetScreenHeight(), rl.GetRenderWidth(), rl.GetRenderHeight(),
+		rl.GetMonitorWidth(m), rl.GetMonitorHeight(m), w, h, win_px(w), win_px(h))
 }
 
 // ---- fonts ----

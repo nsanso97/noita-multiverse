@@ -311,3 +311,28 @@ old_recent_limit_ignored :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.autosave, false)
 	testing.expect_value(t, s.ui_scale, 2)
 }
+
+@(test)
+auto_scale_resolves_from_detected :: proc(t: ^testing.T) {
+	testing.expect_value(t, resolve_scale(0, 2), 2)
+	testing.expect_value(t, resolve_scale(0, 1.25), 1.25)
+	testing.expect_value(t, resolve_scale(1.5, 2), 1.5)
+	testing.expect_value(t, resolve_scale(0, 9), 4)
+	testing.expect_value(t, scale_factor(resolve_scale(0, 2)), 4)
+	testing.expect_value(t, scale_factor(resolve_scale(0, 1)), 2)
+	testing.expect_value(t, DEFAULT_SETTINGS.ui_scale, 0)
+}
+
+@(test)
+missing_ui_scale_is_auto :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	dir := fmt.aprintf(".tmp/test-settings2-%d", os.get_pid())
+	defer os.remove_all(dir)
+	path := join(dir, "settings.json")
+	put(path, `{"autosave": false}`)
+	s := DEFAULT_SETTINGS
+	testing.expect(t, load_json(path, &s))
+	testing.expect_value(t, s.ui_scale, 0)
+}

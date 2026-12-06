@@ -412,8 +412,9 @@ exec :: proc(app: ^App, line: string) -> bool {
 		hs.wait_until = rl.GetTime() + secs
 	case "size": // size W H, in units
 		w, _, h := strings.partition(rest, " ")
-		rl.SetWindowSize(i32(f32(to_int(w)) * k), i32(f32(to_int(h)) * k))
-		out(fmt.tprintf("size: %s", rest))
+		mw, mh := min_ui_size() // the headless X server has no window manager to enforce the minimum
+		rl.SetWindowSize(win_px(i32(max(to_int(w), int(mw)))), win_px(i32(max(to_int(h), int(mh)))))
+		out(fmt.tprintf("size: %s (min %dx%d)", rest, mw, mh))
 	case "dump":
 		dump(app)
 	case "shot":
@@ -433,6 +434,8 @@ dump :: proc(app: ^App) {
 	job := app.job == nil ? "none" : app.job.label
 	out(fmt.tprintf("tab: %v  noita: %v  proxy: %v  job: %s  scale: %.2f", app.tab, app.running.noita, app.running.proxy, job, ui_scale))
 	out(fmt.tprintf("window: screen %dx%d render %dx%d os %.2f k %.3f", rl.GetScreenWidth(), rl.GetScreenHeight(), rl.GetRenderWidth(), rl.GetRenderHeight(), os_scale, k))
+	mw, mh := min_ui_size()
+	out(fmt.tprintf("min units: %dx%d  window units: %dx%d", mw, mh, i32(f32(rl.GetScreenWidth()) / k), i32(f32(rl.GetScreenHeight()) / k)))
 	out(fmt.tprintf("selected: %q", app.selected))
 	if c, ok := app.confirm.?; ok {
 		out(fmt.tprintf("confirm: %q [%s]", c.title, c.ok))
