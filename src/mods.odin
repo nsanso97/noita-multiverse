@@ -38,9 +38,14 @@ read_mods :: proc(dir: string, lookup: proc(name, id: string, user: rawptr) -> M
 
 // Looks for mods/<name>/mod.xml in the install, or the workshop folder of every library.
 // Result strings are allocated with `a`.
-resolve_mod :: proc(name, id: string, install: string, libs: []string, a: runtime.Allocator) -> (m: Mod_Info) {
+resolve_mod :: proc(name, id: string, install: string, libs: []string, a: runtime.Allocator) -> Mod_Info {
+	m := find_mod(name, id, install, libs)
+	return {strings.clone(m.name, a), strings.clone(m.desc, a), m.installed} // after the copy: m points into temp memory
+}
+
+@(private = "file")
+find_mod :: proc(name, id: string, install: string, libs: []string) -> (m: Mod_Info) {
 	m.name = name
-	defer {m.name, m.desc = strings.clone(m.name, a), strings.clone(m.desc, a)}
 	try :: proc(folder: string, m: ^Mod_Info) -> bool {
 		data, err := os.read_entire_file(join(folder, "mod.xml"), context.temp_allocator)
 		if err != nil {return false}
@@ -87,6 +92,7 @@ mod_lookup :: proc(name, id: string, user: rawptr) -> Mod_Info {
 	key := strings.concatenate({name, "|", id}, context.temp_allocator)
 	sync.guard(&mods_mu)
 	if m, ok := mods_cache[key]; ok {return m}
+	context.allocator = heap // the map's storage outlives read_mods' scratch arena
 	if !mods_libs_set {
 		l := steam_libraries(heap)
 		mods_libs, mods_libs_set = l[:], true
@@ -99,7 +105,8 @@ mod_lookup :: proc(name, id: string, user: rawptr) -> Mod_Info {
 mods_cache_clear :: proc() {
 	sync.guard(&mods_mu)
 	for k, m in mods_cache {delete(k, heap); delete(m.name, heap); delete(m.desc, heap)}
-	clear(&mods_cache)
+	delete(mods_cache)
+	mods_cache = nil
 	for l in mods_libs {delete(l, heap)}
 	delete(mods_libs, heap)
 	mods_libs, mods_libs_set = nil, false

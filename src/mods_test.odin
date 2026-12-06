@@ -1,5 +1,6 @@
 package main
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
@@ -62,4 +63,36 @@ resolve_mod_folders :: proc(t: ^testing.T) {
 	testing.expect_value(t, m.name, "gone")
 	m = resolve_mod("loc", "7", inst, libs, context.allocator) // workshop missing, local folder used
 	testing.expect(t, m.installed)
+}
+
+// The cache's map must not live in read_mods' scratch arena.
+@(test)
+mod_cache_outlives_read :: proc(t: ^testing.T) {
+	arena := new_arena()
+	defer drop_arena(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	tmp, _ := os.temp_directory(context.allocator)
+	root := join(tmp, fmt.aprintf("nmv-test-modcache-%d", os.get_pid()))
+	os.remove_all(root)
+	defer os.remove_all(root)
+	heap = runtime.heap_allocator()
+	mods_cache_clear()
+	mods_libs_set = true // no Steam lookup in tests
+	defer mods_cache_clear()
+	env := Mod_Env{join(root, "Noita")}
+	put(join(env.install, "mods", "a", "mod.xml"), `<Mod name="Alpha Mod" description="d" />`)
+	cfg := `<Mods><Mod enabled="1" name="a" workshop_item_id="0" /></Mods>`
+	put(join(root, "r1", "mod_config.xml"), cfg)
+	put(join(root, "r2", "mod_config.xml"), cfg)
+	m1 := read_mods(join(root, "r1"), mod_lookup, &env, heap)
+	junk := make([]byte, 1 << 16, heap) // reuse freed memory if the map was in the arena
+	for &b in junk {b = 'x'}
+	m2 := read_mods(join(root, "r2"), mod_lookup, &env, heap)
+	for _ in 0 ..< 2 {
+		testing.expect_value(t, len(m2), 1)
+		testing.expect_value(t, m2[0].name, "Alpha Mod")
+		testing.expect_value(t, m2[0].desc, "d")
+	}
+	testing.expect_value(t, m1[0].name, "Alpha Mod")
+	delete(m1, heap); delete(m2, heap); delete(junk, heap)
 }
